@@ -40,6 +40,16 @@ console as pending. It reads ``POST <issuer>/oauth/policy`` with the verifier's 
     mcp = FastMCP(name="demo", auth=RemoteAuthProvider(token_verifier=verifier, ...),
                   middleware=[MCPGateToolPinning(verifier, cache_file="mcp_gate_policy.json")])
 
+The same middleware enforces the server's tool access rules (#37): it polls with ``features=rules1`` and MCP Gate
+answers with the policy as well (feed format 2): which scopes unlock each tool, and per-token / per-client /
+per-user "deny" and "only these tools" rules (groups already expanded to their members). On ``tools/list`` a tool
+the token may never call is hidden and one that more scope would unlock is listed; on ``tools/call`` the first is
+refused like an unknown tool and the second with an error naming the scope to ask for.
+
+MCPGateScopeGate is the ASGI half of the same check (step-up): a ``tools/call`` that only lacks a scope gets a real
+HTTP 403 ``insufficient_scope`` challenge before FastMCP answers, so MCP clients that support step-up ask the user for
+that scope and retry. Clients that do not still see the reason, which names the scope to add.
+
 Copy this single file next to your server; it needs only ``fastmcp`` and ``httpx`` (``pyjwt`` and
 ``cryptography`` as well when using ``private_key_pem``).
 """
@@ -241,10 +251,126 @@ def mcp_tool_dict(tool: Any) -> dict:
     return tool.to_mcp_tool(name=tool.name).model_dump(mode="json", by_alias=True, exclude_none=True)
 
 
+# ====================================================================== tool access rules (#37)
+# A copy of MCP Gate's evaluator (src/tool_policy/evaluate.py, rules version 1), so this file needs nothing from MCP
+# Gate's package. It must give the same verdict for every input; MCP Gate's tests check it against the golden vectors
+# (tests/fixtures/tool_policy_vectors.json) and against MCP Gate's own function on generated policies.
+#
+# Precedence, first match decides: not approved -> hidden; a "deny" rule matching the token names the tool -> hidden;
+# "only" rules match the token and one of them leaves the tool out -> hidden; the tool has scopes and the token holds
+# none -> needs_scope (listed, call refused naming the challenge scope); the tool has no scope and the server
+# requires one -> hidden; otherwise allowed. A rule with an unknown effect denies the tools it names (every tool when
+# it names none); a rule with an unknown subject kind matches every token (both fail closed).
+RULES_VERSION = 1
+FEATURES = "rules1"  # sent with every poll: MCP Gate then answers with the access policy (feed format 2)
+
+ACCESS_ALLOWED = "allowed"
+ACCESS_HIDDEN = "hidden"
+ACCESS_NEEDS_SCOPE = "needs_scope"
+
+_ALL_TOOLS = "*"
+_KNOWN_EFFECTS = ("deny", "only")
+_CLAIM_OF_KIND = {"pat": "jti", "client": "client_id", "user": "sub"}
+
+
+def _token_scopes(token: Mapping[str, Any]) -> set:
+    raw = token.get("scope")
+    if isinstance(raw, str):
+        return set(raw.split())
+    if isinstance(raw, (list, tuple)):
+        return {s for s in raw if isinstance(s, str)}
+    return set()
+
+
+def subject_matches(subject: Any, token: Mapping[str, Any]) -> bool:
+    if not isinstance(subject, dict):
+        return True
+    claim = _CLAIM_OF_KIND.get(subject.get("kind"))
+    if claim is None:
+        return True
+    value = token.get(claim)
+    return isinstance(value, str) and value != "" and value == subject.get("id")
+
+
+def _rule_names(rule: dict) -> list:
+    tools = rule.get("tools")
+    return [t for t in tools if isinstance(t, str)] if isinstance(tools, list) else []
+
+
+def _rule_names_tool(rule: dict, tool: str) -> bool:
+    names = _rule_names(rule)
+    return _ALL_TOOLS in names or tool in names
+
+
+def _rule_active(rule: dict, now: Optional[float]) -> bool:
+    expires = rule.get("expires_at")
+    if expires is None or now is None:
+        return True
+    try:
+        return float(expires) > float(now)
+    except (TypeError, ValueError):
+        return True
+
+
+def _access_verdict(decision: str, reason: str, *, rule_ids=(), scopes=(), challenge: Optional[str] = None) -> dict:
+    return {"decision": decision, "reason": reason, "rule_ids": sorted({str(r) for r in rule_ids}),
+            "scopes": sorted(set(scopes)), "challenge": challenge}
+
+
+def evaluate_access(policy: Mapping[str, Any], token: Mapping[str, Any], tool: str, *, approved: bool = True,
+                    now: Optional[float] = None) -> dict:
+    """The verdict for one tool and one token: ``{"decision", "reason", "rule_ids", "scopes", "challenge"}``."""
+    if not approved:
+        return _access_verdict(ACCESS_HIDDEN, "not_approved")
+    rules = [r for r in (policy.get("rules") or []) if isinstance(r, dict) and _rule_active(r, now)
+             and subject_matches(r.get("subject"), token)]
+    denying = []
+    for rule in rules:
+        effect = rule.get("effect")
+        if effect == "deny" and _rule_names_tool(rule, tool):
+            denying.append(rule.get("id"))
+        elif effect not in _KNOWN_EFFECTS and (not _rule_names(rule) or _rule_names_tool(rule, tool)):
+            denying.append(rule.get("id"))
+    if denying:
+        return _access_verdict(ACCESS_HIDDEN, "denied_by_rule", rule_ids=denying)
+    outside = [r.get("id") for r in rules if r.get("effect") == "only" and not _rule_names_tool(r, tool)]
+    if outside:
+        return _access_verdict(ACCESS_HIDDEN, "outside_only_rule", rule_ids=outside)
+    entry = (policy.get("tool_scopes") or {}).get(tool) or {}
+    any_of = sorted({s for s in (entry.get("any_of") or []) if isinstance(s, str) and s})
+    if any_of:
+        if _token_scopes(token) & set(any_of):
+            return _access_verdict(ACCESS_ALLOWED, "ok", scopes=any_of)
+        challenge = entry.get("challenge")
+        if challenge not in any_of:
+            challenge = any_of[0]
+        return _access_verdict(ACCESS_NEEDS_SCOPE, "missing_scope", scopes=any_of, challenge=challenge)
+    if policy.get("unscoped_tools") == "require":
+        return _access_verdict(ACCESS_HIDDEN, "unscoped_tool_requires_scope")
+    return _access_verdict(ACCESS_ALLOWED, "ok")
+
+
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
-CACHE_FORMAT = 1
+CACHE_FORMAT = 2  # 2 (1.6) adds the access policy; a format 1 cache (1.5) is still read, as approvals only
 NOT_AVAILABLE = "Tool {name!r} is not available on this server."
 PROBE_CLAIM = "mcp_gate_probe"  # set by MCP Gate on the tokens of its own tools/list requests
+PAT_CLIENT_ID = "mcp-gate-console"  # every personal access token carries this client_id
+
+
+def scope_refusal(name: str, scope: str, claims: Optional[Mapping[str, Any]]) -> str:
+    """Why a call needs more scope, and what this kind of token can do about it. Used both as the tool error and as
+    the ``error_description`` of the step-up challenge, so a client that never re-authorizes still shows it."""
+    claims = claims or {}
+    head = f"Tool {name!r} requires the scope {scope!r}, which "
+    if claims.get("client_id") == PAT_CLIENT_ID:
+        return head + ("this personal access token does not carry. A personal access token cannot gain scopes: issue "
+                       "a new one with that scope in MCP Gate (Tokens -> Issue token) and use it instead.")
+    client = claims.get("client_id")
+    if isinstance(client, str) and client and claims.get("sub") == client:  # client_credentials: no user behind it
+        return head + (f"the token of client {client!r} does not carry. Request a token with scope={scope} from "
+                       "MCP Gate; if MCP Gate refuses it, an admin must allow that scope for this client.")
+    return head + ("this access token does not carry. Sign in again and approve that scope (many MCP clients offer "
+                   "this on their own), or use a personal access token issued with it.")
 
 try:  # which version of a versioned tool a call asks for (FastMCP's own helper; absent in other releases)
     from fastmcp.server.middleware.authorization import _requested_version
@@ -282,6 +408,14 @@ class MCPGateToolPinning(Middleware):
     Before any list was received (no answer from the feed yet, no usable cache) every tool is hidden: closed by
     default, with one log line saying why. ``fail_open=True`` lists and runs every tool until the first list
     arrives instead.
+
+    Tool access rules (#37): each poll says ``features=rules1``, and MCP Gate answers with the server's access
+    policy too (format 2). Every approved tool is then checked against the caller's token (``evaluate_access``):
+    a tool the token may never call (a deny rule, outside an "only" rule, no scope where the server requires one)
+    is hidden and refused like an unknown tool; a tool that more scope would unlock is listed, and its call is
+    refused with an error naming the scope. The policy is kept and cached with the approvals, so the last rules
+    received keep applying while MCP Gate is unreachable. An MCP Gate older than 1.6 answers format 1 (no rules):
+    only approvals are enforced then. MCP Gate's own probe tokens still see every approved and unapproved tool.
     """
 
     def __init__(
@@ -301,7 +435,8 @@ class MCPGateToolPinning(Middleware):
         self.poll_interval = poll_interval
         self.max_cache_age = max_cache_age
         self.report_enabled = report
-        self._policy: Optional[dict] = None       # {"approved", "pending", "rejected": set, "etag", "received_at"}
+        # {"approved", "pending", "rejected": set, "access": dict | None, "etag", "received_at"}
+        self._policy: Optional[dict] = None
         self._policy_source: Optional[str] = None  # "feed" | "cache"
         self._to_report: dict[str, dict] = {}     # hash -> definition, waiting to be sent
         self._reported: set[str] = set()          # hashes MCP Gate already acknowledged
@@ -319,6 +454,18 @@ class MCPGateToolPinning(Middleware):
         if self._policy is not None:
             return self._policy_source or "feed"
         return "open" if self.fail_open else "closed"
+
+    @property
+    def access_policy(self) -> Optional[dict]:
+        """The tool access policy in use (#37), or None when MCP Gate sent none (no list yet, or MCP Gate < 1.6)."""
+        return self._policy.get("access") if self._policy is not None else None
+
+    def access(self, tool: str, claims: Optional[Mapping[str, Any]]) -> dict:
+        """The access verdict for an approved tool and the caller's token claims (allowed without a policy)."""
+        policy = self.access_policy
+        if policy is None:
+            return _access_verdict(ACCESS_ALLOWED, "ok")
+        return evaluate_access(policy, claims or {}, tool, approved=True, now=time.time())
 
     def is_allowed(self, digest: str) -> bool:
         if self._policy is None:
@@ -356,21 +503,28 @@ class MCPGateToolPinning(Middleware):
 
     # ------------------------------------------------------------------ middleware hooks
     @staticmethod
-    def _is_mcp_gate_probe() -> bool:
-        """A short-lived token MCP Gate signed for its own tools/list (scanner, refresh, "Inspect as"): it is shown
-        every tool, approved or not, so the console records the server's real list. Calls stay refused."""
+    def _token_claims() -> Optional[dict]:
+        """The verified access token's claims for the current request (None without one)."""
         try:
             from fastmcp.server.dependencies import get_access_token
 
             token = get_access_token()
         except Exception:
-            return False
-        return bool(token is not None and (token.claims or {}).get(PROBE_CLAIM) is True)
+            return None
+        return dict(token.claims or {}) if token is not None else None
+
+    def _is_mcp_gate_probe(self, claims: Optional[dict] = None) -> bool:
+        """A short-lived token MCP Gate signed for its own tools/list (scanner, refresh, "Inspect as"): it is shown
+        every tool, approved or not and whatever the access rules, so the console records the server's real list.
+        Calls stay refused."""
+        claims = self._token_claims() if claims is None else claims
+        return bool(claims and claims.get(PROBE_CLAIM) is True)
 
     async def on_list_tools(self, context, call_next):
         tools = await call_next(context)
         await self._ensure_started()
-        if self._is_mcp_gate_probe():
+        claims = self._token_claims()
+        if self._is_mcp_gate_probe(claims):
             for tool in tools:
                 self._note(tool)
             return tools
@@ -378,7 +532,8 @@ class MCPGateToolPinning(Middleware):
         visible = []
         for tool in tools:
             digest = self._note(tool)
-            if digest is not None and self.is_allowed(digest):
+            if digest is not None and self.is_allowed(digest) and \
+                    self.access(tool.name, claims)["decision"] != ACCESS_HIDDEN:
                 visible.append(tool)
         return visible
 
@@ -404,6 +559,16 @@ class MCPGateToolPinning(Middleware):
             logger.warning("Refused a call to tool %r: its definition (%s) is not approved in MCP Gate (%s)",
                            name, (digest or "unhashable")[:12], self.state)
             raise ToolError(NOT_AVAILABLE.format(name=name))
+        claims = self._token_claims()
+        verdict = self.access(name, claims)
+        if verdict["decision"] == ACCESS_HIDDEN:
+            logger.warning("Refused a call to tool %r for client %s: %s %s", name, (claims or {}).get("client_id"),
+                           verdict["reason"], ", ".join(verdict["rule_ids"]))
+            raise ToolError(NOT_AVAILABLE.format(name=name))
+        if verdict["decision"] == ACCESS_NEEDS_SCOPE:
+            logger.info("Refused a call to tool %r for client %s: needs scope %r", name,
+                        (claims or {}).get("client_id"), verdict["challenge"])
+            raise ToolError(scope_refusal(name, verdict["challenge"], claims))
         return await call_next(context)
 
     # ------------------------------------------------------------------ background sync
@@ -452,7 +617,9 @@ class MCPGateToolPinning(Middleware):
         await self.poll_policy()
 
     async def poll_policy(self) -> None:
-        form = {"etag": self._policy["etag"]} if self._policy is not None and self._policy_source == "feed" else {}
+        form = {"features": FEATURES}
+        if self._policy is not None and self._policy_source == "feed":
+            form["etag"] = self._policy["etag"]
         data = await self.verifier._post("/oauth/policy", form)
         if data.get("unchanged") and self._policy is not None and self._policy_source == "feed":
             return
@@ -462,7 +629,8 @@ class MCPGateToolPinning(Middleware):
         self._reported -= policy["approved"] | policy["pending"] | policy["rejected"]
         if was_closed:
             self._closed_logged = False
-            logger.info("MCP Gate tool policy received: %d approved definition(s)", len(policy["approved"]))
+            logger.info("MCP Gate tool policy received: %d approved definition(s), %s", len(policy["approved"]),
+                        _describe_access(policy["access"]))
         self._write_cache()
 
     async def flush_reports(self) -> None:
@@ -498,10 +666,37 @@ class MCPGateToolPinning(Middleware):
             if not isinstance(values, list) or not all(isinstance(v, str) and _HEX64.match(v) for v in values):
                 raise PolicyUnavailable(f"{origin}: {key} is not a list of hashes")
             lists[key] = set(values)
+        access = self._parse_access(data.get("access") if origin == "cache" else data, origin=origin)
         etag = data.get("etag")
         received = data.get("received_at") if origin == "cache" else time.time()
-        return {**lists, "etag": etag if isinstance(etag, str) else None,
+        return {**lists, "access": access, "etag": etag if isinstance(etag, str) else None,
                 "received_at": float(received) if isinstance(received, (int, float)) else 0.0}
+
+    @staticmethod
+    def _parse_access(data: Any, *, origin: str) -> Optional[dict]:
+        """The access policy of a feed answer (format 2) or of the cache's ``access`` entry; None for a format 1
+        answer (MCP Gate < 1.6) or a cache without one. Anything else this file cannot apply exactly is refused,
+        so the previous policy (or none: closed) stays in force rather than a partial one."""
+        if origin == "feed":
+            fmt = data.get("format", 1)
+            if fmt == 1:
+                return None
+            if fmt != 2:
+                raise PolicyUnavailable(f"feed: format {fmt!r}; update mcp_gate_hooks.py")
+        elif data is None:
+            return None
+        if not isinstance(data, dict):
+            raise PolicyUnavailable(f"{origin}: access policy is not an object")
+        if data.get("rules_version") != RULES_VERSION:
+            raise PolicyUnavailable(f"{origin}: rules version {data.get('rules_version')!r}, this file applies "
+                                    f"version {RULES_VERSION}; update mcp_gate_hooks.py")
+        unscoped, tool_scopes, rules = data.get("unscoped_tools"), data.get("tool_scopes"), data.get("rules")
+        if not isinstance(unscoped, str) or not isinstance(tool_scopes, dict) or not isinstance(rules, list) or \
+                not all(isinstance(v, dict) for v in tool_scopes.values()) or \
+                not all(isinstance(r, dict) for r in rules):
+            raise PolicyUnavailable(f"{origin}: malformed access policy")
+        return {"rules_version": RULES_VERSION, "unscoped_tools": unscoped, "tool_scopes": tool_scopes,
+                "rules": rules}
 
     def _load_cache(self) -> None:
         if not self.cache_file or not os.path.exists(self.cache_file):
@@ -509,7 +704,7 @@ class MCPGateToolPinning(Middleware):
         try:
             with open(self.cache_file, encoding="utf-8") as f:
                 data = json.load(f)
-            if not isinstance(data, dict) or data.get("format") != CACHE_FORMAT:
+            if not isinstance(data, dict) or data.get("format") not in (1, CACHE_FORMAT):
                 raise PolicyUnavailable("cache: unknown format")
             if str(data.get("issuer", "")).rstrip("/") != self.verifier.center:
                 raise PolicyUnavailable(f"cache: written for issuer {data.get('issuer')!r}")
@@ -521,8 +716,8 @@ class MCPGateToolPinning(Middleware):
             return
         self._policy, self._policy_source = policy, "cache"
         self._policy["etag"] = None  # never send a cached etag: the feed answers in full once
-        logger.info("MCP Gate tool policy loaded from %s: %d approved definition(s)", self.cache_file,
-                    len(policy["approved"]))
+        logger.info("MCP Gate tool policy loaded from %s: %d approved definition(s), %s", self.cache_file,
+                    len(policy["approved"]), _describe_access(policy["access"]))
 
     def _write_cache(self) -> None:
         """Replace the cache file atomically: write a private temporary file in the same directory, fsync, rename."""
@@ -532,7 +727,7 @@ class MCPGateToolPinning(Middleware):
         data = {"format": CACHE_FORMAT, "hash_version": HASH_VERSION, "issuer": self.verifier.center,
                 "audience": self.audience, "etag": policy["etag"], "received_at": policy["received_at"],
                 "approved": sorted(policy["approved"]), "pending": sorted(policy["pending"]),
-                "rejected": sorted(policy["rejected"])}
+                "rejected": sorted(policy["rejected"]), "access": policy["access"]}
         directory = os.path.dirname(os.path.abspath(self.cache_file))
         fd, tmp = tempfile.mkstemp(prefix=".mcp_gate_policy.", suffix=".tmp", dir=directory)  # mode 600
         try:
@@ -548,3 +743,223 @@ class MCPGateToolPinning(Middleware):
                 os.unlink(tmp)
             except OSError:
                 pass
+
+
+# ====================================================================== step-up gate (#37)
+# MCPGateToolPinning refuses a call that needs more scope with a tool error, which travels inside an HTTP 200: no MCP
+# client re-authorizes on that. Clients ask the user for more scope only on a real HTTP 403 with
+# ``WWW-Authenticate: Bearer error="insufficient_scope", scope="..."`` (RFC 6750 section 3.1, MCP authorization
+# "step-up"), and that answer must be chosen before FastMCP starts its response. MCPGateScopeGate is the small ASGI
+# middleware that does it, in front of the same middleware and with the same evaluator.
+STEP_UP_MAX_BODY = 4 * 1024 * 1024  # larger tools/call bodies are passed through; the FastMCP middleware still refuses
+INSUFFICIENT_SCOPE_CODE = -32001     # JSON-RPC error code in the 403 body (implementation-defined range)
+_SCOPE_TOKEN = re.compile(r"^[\x21\x23-\x5b\x5d-\x7e]+$")  # RFC 6749 scope-token: fits a quoted challenge
+_NEVER_CHALLENGED = {"offline_access"}  # MCP 2026-07-28: never put in a challenge
+
+
+def _quoted(text: str) -> str:
+    """Text that fits an RFC 6750 quoted header value: printable ASCII without '"' and '\\' ('?' for the rest)."""
+    return "".join(c if " " <= c <= "~" and c not in '"\\' else "?" for c in text)
+
+
+def resource_metadata_url(resource: str) -> str:
+    """RFC 9728 metadata URL of a resource, as FastMCP serves it: /.well-known/oauth-protected-resource + path."""
+    parts = urlsplit(resource)
+    path = parts.path if parts.path != "/" else ""
+    return f"{parts.scheme}://{parts.netloc}/.well-known/oauth-protected-resource{path}"
+
+
+def _asgi_claims(scope: Mapping[str, Any]) -> Optional[dict]:
+    """Claims of the access token FastMCP's authentication middleware verified for this request (None without)."""
+    token = getattr(scope.get("user"), "access_token", None)
+    claims = getattr(token, "claims", None)
+    return dict(claims) if isinstance(claims, Mapping) else None
+
+
+class MCPGateScopeGate:
+    """ASGI middleware: answer a ``tools/call`` that only lacks a scope with HTTP 403 ``insufficient_scope``.
+
+    Add it to the server's HTTP app next to MCPGateToolPinning (FastMCP places it after its own authentication, so
+    the verified token is known)::
+
+        from starlette.middleware import Middleware
+        mcp.run(transport="http", middleware=[Middleware(MCPGateScopeGate, pinning=pinning, server=mcp)])
+
+    For each POST it reads the JSON-RPC body (up to ``max_body`` bytes) before the app runs. When the body is a
+    ``tools/call`` of an approved tool whose only obstacle is a missing scope (the access verdict ``needs_scope``), it
+    answers ``403`` with ``WWW-Authenticate: Bearer error="insufficient_scope", scope="...", resource_metadata="...",
+    error_description="..."`` and a JSON-RPC error carrying the same readable reason. Everything else is replayed to
+    the app unchanged: other methods, a tool that does not exist, is not approved or is hidden by a rule (refused by
+    the FastMCP middleware exactly as before, so nothing is revealed), MCP Gate's probe tokens, a token without the
+    server's required scopes (FastMCP answers that itself), larger bodies, and every GET (the SSE stream) or DELETE.
+    The gate never touches a response the app has started, so streamed answers pass through as they are.
+
+    A legacy JSON-RPC batch is refused only when every message is a ``tools/call`` needing the same scope; any other
+    batch is passed through and the middleware refuses call by call.
+
+    ``challenge_includes_token_scopes`` (default False) also puts the token's current scopes in the challenge. By
+    default the challenge names only the scope the tool needs, as MCP 2026-07-28 and RFC 6750 section 3.1 define it:
+    the client re-authorizes with the union of that and what it holds (Claude Code, FastMCP's client_credentials
+    client and claude.ai all do). Set it to True for a client that *replaces* its scopes with the challenge (the
+    approach MCP 2025-11-25 recommends to servers for such clients), at the cost of a challenge that lists scopes the
+    token already has as "required" (Claude Code with a personal access token shows that list).
+
+    The reason text (``scope_refusal``) says what this kind of token can do: a personal access token cannot gain
+    scopes (issue a new one), a client_credentials client asks for the scope (or an admin allows it), a user signs in
+    again. A client that never steps up shows that text.
+    """
+
+    def __init__(
+        self,
+        app: Any,
+        *,
+        pinning: "MCPGateToolPinning",
+        server: Any,
+        challenge_includes_token_scopes: bool = False,
+        max_body: int = STEP_UP_MAX_BODY,
+        resource_metadata: Optional[str] = None,
+    ):
+        self.app = app
+        self.pinning = pinning
+        self.server = server
+        self.challenge_includes_token_scopes = challenge_includes_token_scopes
+        self.max_body = max_body
+        self.resource_metadata = resource_metadata or resource_metadata_url(pinning.audience)
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope.get("type") != "http" or scope.get("method") != "POST":
+            await self.app(scope, receive, send)
+            return
+        claims = _asgi_claims(scope)
+        if claims is None or claims.get(PROBE_CLAIM) is True or not self._has_required_scopes(claims):
+            await self.app(scope, receive, send)
+            return
+        headers = {k.lower(): v for k, v in scope.get("headers") or []}
+        method = headers.get(b"mcp-method")
+        if method is not None and method.strip() != b"tools/call":
+            await self.app(scope, receive, send)  # MCP 2026-07-28 names the method: no need to read the body
+            return
+        try:
+            if int(headers.get(b"content-length", b"0")) > self.max_body:
+                await self.app(scope, receive, send)
+                return
+        except ValueError:
+            pass
+        messages, complete = await self._read(receive)
+        refusal = None
+        if complete:
+            body = b"".join(m.get("body", b"") for m in messages if m.get("type") == "http.request")
+            refusal = await self._refusal(body, claims)
+        if refusal is None:
+            await self.app(scope, _replay(messages, receive), send)
+            return
+        await self._challenge(send, claims, *refusal)
+
+    def _has_required_scopes(self, claims: Mapping[str, Any]) -> bool:
+        required = getattr(getattr(self.server, "auth", None), "required_scopes", None) or []
+        return set(required) <= _token_scopes(claims)
+
+    async def _read(self, receive) -> tuple:
+        """The request's ASGI messages up to max_body bytes; complete=False when the body is larger (or the client
+        went away), in which case the rest is left to the app."""
+        messages, size = [], 0
+        while True:
+            message = await receive()
+            messages.append(message)
+            if message.get("type") != "http.request":
+                return messages, False
+            size += len(message.get("body", b""))
+            if size > self.max_body:
+                return messages, False
+            if not message.get("more_body"):
+                return messages, True
+
+    async def _refusal(self, body: bytes, claims: Mapping[str, Any]) -> Optional[tuple]:
+        """(calls [(id, name)], scope, batch) when every call in the body only lacks the same scope, else None."""
+        try:
+            data = json.loads(body)
+        except (ValueError, UnicodeDecodeError):
+            return None
+        batch = isinstance(data, list)
+        messages = data if batch else [data]
+        if not messages or not all(isinstance(m, dict) and m.get("method") == "tools/call" for m in messages):
+            return None
+        calls, needed = [], set()
+        for message in messages:
+            params = message.get("params")
+            if not isinstance(params, dict) or not isinstance(params.get("name"), str):
+                return None
+            verdict = await self._verdict(params, claims)
+            if verdict is None or verdict["decision"] != ACCESS_NEEDS_SCOPE:
+                return None
+            calls.append((message.get("id"), params["name"]))
+            needed.add(verdict["challenge"])
+        if len(needed) != 1:
+            return None
+        scope = needed.pop()
+        if not isinstance(scope, str) or not _SCOPE_TOKEN.match(scope):
+            return None  # cannot be written in a challenge; the middleware's tool error still names it
+        return calls, scope, batch
+
+    async def _verdict(self, params: Mapping[str, Any], claims: Mapping[str, Any]) -> Optional[dict]:
+        """The access verdict for an approved tool of this server; None when the tool is unknown or not approved."""
+        pinning = self.pinning
+        await pinning._ensure_started()
+        meta = params.get("_meta")
+        meta = meta if isinstance(meta, Mapping) else None
+        if _requested_version is not None:
+            version = _requested_version(meta)
+        elif meta and meta.get("fastmcp"):
+            return None
+        else:
+            version = None
+        try:
+            tool = await self.server.get_tool(params["name"], version=version)
+        except Exception:
+            return None
+        if tool is None:
+            return None
+        digest = pinning._note(tool)
+        if digest is None or not pinning.is_allowed(digest):
+            return None
+        return pinning.access(params["name"], claims)
+
+    async def _challenge(self, send, claims: Mapping[str, Any], calls: list, scope: str, batch: bool) -> None:
+        reason = scope_refusal(calls[0][1], scope, claims)
+        scopes = [scope]
+        if self.challenge_includes_token_scopes:
+            held = sorted(s for s in _token_scopes(claims)
+                          if s != scope and s not in _NEVER_CHALLENGED and _SCOPE_TOKEN.match(s))
+            scopes = held + [scope]
+        challenge = (f'Bearer error="insufficient_scope", scope="{" ".join(scopes)}", '
+                     f'resource_metadata="{_quoted(self.resource_metadata)}", error_description="{_quoted(reason)}"')
+        errors = [{"jsonrpc": "2.0", "id": request_id,
+                   "error": {"code": INSUFFICIENT_SCOPE_CODE, "message": scope_refusal(name, scope, claims),
+                             "data": {"error": "insufficient_scope", "scope": scope}}}
+                  for request_id, name in calls]
+        body = json.dumps(errors if batch else errors[0], ensure_ascii=False).encode("utf-8")
+        logger.info("Step-up challenge for tool %r, client %s: needs scope %r", calls[0][1], claims.get("client_id"),
+                    scope)
+        await send({"type": "http.response.start", "status": 403, "headers": [
+            (b"content-type", b"application/json"),
+            (b"content-length", str(len(body)).encode()),
+            (b"www-authenticate", challenge.encode("ascii")),
+        ]})
+        await send({"type": "http.response.body", "body": body})
+
+
+def _replay(messages: list, receive):
+    """An ASGI receive that first returns the messages already read, then the rest of the request."""
+    pending = list(messages)
+
+    async def replay():
+        if pending:
+            return pending.pop(0)
+        return await receive()
+    return replay
+
+
+def _describe_access(access: Optional[dict]) -> str:
+    if access is None:
+        return "no access rules (MCP Gate sent none: older than 1.6)"
+    return f"{len(access['rules'])} access rule(s), {len(access['tool_scopes'])} scoped tool(s)"

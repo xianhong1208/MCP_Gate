@@ -187,12 +187,124 @@ MCP Gate 只記錄這些決定;它不在 client 與 server 之間,所以單靠�
 - **Policy。** 每 `poll_interval` 秒(預設 15)讀一次 `POST /oauth/policy`。MCP Gate 自己的請求(重新整理、掃描、健康檢查、*Inspect as*)所用的短效 token 帶有 `mcp_gate_probe` claim;middleware 對它們列出所有 tool,不論是否核准,因此重新整理記錄的是真正的清單,不會把被隱藏的 tool 標成已不再列出。帶這種 token 的呼叫仍會被拒絕。
 - **連不到 MCP Gate 時**,繼續使用最後一次收到的清單。它也會寫進 `cache_file`(預設為工作目錄下的 `mcp_gate_policy.json`;以原子方式寫入、權限 600;設 `None` 則只放記憶體),所以 MCP Gate 停機時重啟 server 也還在。為其他 issuer、audience 或雜湊版本寫的快取會被忽略;有設 `max_cache_age` 時,超過該秒數的也一樣。MCP Gate 恢復回應後,它的清單會取代快取。
 - **從未收到清單**(第一次啟動時 MCP Gate 沒開、也沒有可用的快取):所有 tool 都隱藏且不能呼叫,並有一行 log 說明原因。設 `fail_open=True` 則在收到第一份清單前列出並執行所有 tool。
-- **管理台。** server 頁面有一列 *Tool approvals*,和撤銷清單那列一樣:由 server 執行(附最後一次輪詢時間)、已停止輪詢、從未輪詢,或未執行。待核准 tool 的審核卡片會說明這台 server 是否執行核准。
+- **存取規則(1.6)。** middleware 輪詢時帶 `features=rules1`,MCP Gate 就會一併回傳這台 server 的 [tool 存取規則](#tool-存取規則)(格式 2);middleware 以自帶的評估器(`evaluate_access`,能算出標準向量)對呼叫者已驗證的 token(`jti`、`client_id`、`sub`、`scope` claim)檢查每個已核准的 tool。`tools/list` 時,這個 token 永遠不能呼叫的 tool(`hidden`:拒絕規則、不在限定規則內、server 要求 scope 而 tool 沒有)不會列出;多一個 scope 就能用的 tool(`needs_scope`)會列出。`tools/call` 時,隱藏的 tool 和不存在的 tool 一樣被拒絕;`needs_scope` 的 tool 則回覆 tool 錯誤 `Tool '<name>' requires the scope '<challenge>', which …`。前面再加上 [`MCPGateScopeGate`](#追加授權) 時,同樣的呼叫改為收到 HTTP `403 insufficient_scope` 追加授權要求。過期的規則到了 `expires_at` 就不再套用,不必等輪詢。MCP Gate 的 probe token 仍然看得到所有 tool。
+- **規則與快取。** 規則和核准清單一起保存與快取(快取格式 2),所以連不到 MCP Gate 時,最後收到的規則會繼續套用,重啟後也一樣;從未收到則如上所述全部隱藏。為其他規則版本寫的快取會被忽略;1.5 middleware 寫的格式 1 快取只當作核准清單讀取。無法完整套用的回應(其他格式或規則版本、格式錯誤的 policy)會整份拒絕,繼續沿用先前的 policy。比 1.6 舊的 MCP Gate 回應格式 1:此時只執行核准,啟動 log 會寫 "no access rules"。
+- **管理台。** server 頁面有一列 *Tool approvals*,和撤銷清單那列一樣:由 server 執行(附最後一次輪詢時間)、已停止輪詢、從未輪詢,或未執行。middleware 輪詢過之後,下方會顯示**存取規則已執行**,或是**存取規則未執行 — 請更新 middleware**:表示這台 server 有 resource server 上次輪詢時沒有宣告 `rules1`(1.5 的 middleware 不管規則,會把所有已核准的 tool 列給每個 token);若這台 server 有規則、有 scope 的 tool 或設了*必須有 scope*,會以警告樣式顯示。待核准 tool 的審核卡片會說明這台 server 是否執行核准。
 
 給其他實作參考的 feed 與回報格式(form-encoded `POST`,驗證方式同 `/oauth/revoked`;只限呼叫者自己的 server):
 
-- `POST /oauth/policy`(可帶 `etag`)回應 `{"format": 1, "hash_version": 1, "audience", "service_id", "tools": {"approved": [...], "pending": [...], "rejected": [...]}, "rules": [], "unchanged": false, "etag", "now"}`,每個清單都是 64 位十六進位雜湊。其他雜湊都算未知:隱藏並回報。`rules` 保留給 1.6 的 tool 層級 policy,目前是空的;不認得的欄位請忽略。帶上手上的 `etag`,若沒有變化就只回 `{"unchanged": true, "etag", "now"}`。server 被停用或刪除時,所有清單都是空的。
+- `POST /oauth/policy`(可帶 `etag` 與 `features`)回應 `{"format": 1, "hash_version": 1, "audience", "service_id", "tools": {"approved": [...], "pending": [...], "rejected": [...]}, "rules": [], "unchanged": false, "etag", "now"}`,每個清單都是 64 位十六進位雜湊。其他雜湊都算未知:隱藏並回報。不認得的欄位請忽略。帶上手上的 `etag`,若沒有變化就只回 `{"unchanged": true, "etag", "now"}`。server 被停用或刪除時,所有清單都是空的。
+- **格式 2。** `features` 是以空白或逗號分隔、說明你的實作會執行哪些功能的清單;MCP Gate 會存在 client 上(`policy_features`,小寫、已知的排前面、最多 64 字元),並顯示在管理台。帶 `rules1` 時回應格式 2:同樣的欄位再加上 `"rules_version": 1`、`"unscoped_tools": "allow" | "require"`、`"tool_scopes": {"<tool>": {"any_of": [...], "challenge": "<scope>"}}` 與 `"rules": [{"id", "effect", "subject": {"kind": "pat" | "client" | "user", "id"}, "tools": [...] | ["*"], "expires_at": <unix 秒> | null}]`:正是評估器的輸入(見 [Tool 存取規則](#tool-存取規則)),只含未過期的規則,群組已展開成 `user` 規則。etag 涵蓋這些內容,所以規則、tool 的 scope、*必須有 scope*、群組成員有任何變動或刪除 scope,都會在 server 下一次輪詢時送到;只有規則變動時,格式 1 的回應不會改變。沒有 `rules1` 就維持格式 1,和 1.5 相同。格式 2 的回應要嘛整份套用、要嘛完全不用:不認得的 `rules_version` 不得套用(沿用先前的 policy),不認得的規則 `effect` 視為拒絕它列出的 tool。
 - `POST /oauth/tool-report`,`tools` 是 `tools/list` 回傳格式的 tool 物件 JSON 陣列(最多 200 個、body 最大 2 MiB、每個 client 每分鐘 30 次、每份定義最大 64 KiB)。MCP Gate 會自己為每份定義計算雜湊:一併送來的 `hash` 只拿來比對,不同的會列在 `hash_mismatch`。回應是 `{"recorded": [{"name", "hash", "state", "new"}], "invalid": [{"index", "name", "reason"}], "hash_mismatch": [...]}`。回報和重新整理走同一套規則,只是它沒提到的 tool 不受影響。新的定義會以 `tool_report` 記入稽核日誌,執行者是該 resource server。
+
+### 1.6 的 tool 存取控制:各部分如何搭配
+
+1.6 決定誰可以呼叫 server 的哪個 tool。MCP Gate 從不在請求的路徑上:它儲存並評估 policy,透過 policy feed 送給每台 server,再由 server 用自己那份評估器執行。細節在後面幾節([Tool 存取規則](#tool-存取規則)、[追加授權](#追加授權),以及 [Server 上的 tool 核准](#server-上的-tool-核准) 裡的 feed 格式)。這一節跟著一次變更,從管理台一路走到被拒絕的呼叫。
+
+1. **管理員設定 policy**:在 server 的 *存取控制* 分頁、*工具組合* 與 *群組* 頁,或透過 API。把 tool 放進 scope(放了 tool 的 scope 就是工具組合);`deny` 與 `only` 規則指定一個個人存取 token、一個 OAuth client、一位使用者或一個群組;`unscoped_tools` 決定不在任何 scope 裡的 tool 是否允許。每次變更都會記入稽核日誌。
+2. **MCP Gate 組出這台 server 的 policy。** 它去掉過期的規則,並把每條群組規則展開成每位成員一條 `user` 規則,規則 id 不變、成員依序排列(`expand_groups`;由 `tests/fixtures/tool_policy_vectors.json` 裡的 `expansions` 釘住)。結果正是評估器的輸入;`GET /api/services/{id}/access` 以 `policy` 顯示它。
+3. **Policy feed 把它送出去。** server 的 middleware 每 15 秒帶 `features=rules1` 輪詢 `POST /oauth/policy`,收到**格式 2**:已核准、待核准、已拒絕的雜湊,加上 `rules_version`、`unscoped_tools`、`tool_scopes` 與 `rules`,共用一個 `etag`。變更在一次輪詢內送到 server,已經簽發的 token 也適用(個人存取 token 的 jti 不變,所以針對它的規則下一次呼叫就生效)。沒有變化時,回應只有 `{"unchanged": true, "etag", "now"}`。
+4. **Server 評估每個請求。** `MCPGateToolPinning` 用已驗證 token 的 `jti`、`client_id`、`sub` 與 `scope` 執行 `evaluate_access`:`hidden` 的 tool 不出現在 `tools/list`,`tools/call` 時和不存在的 tool 一樣被拒絕;`needs_scope` 的 tool 會列出,呼叫則回覆寫出所需 scope 的 tool 錯誤。
+5. **追加授權。** `MCPGateScopeGate` 是放在 FastMCP 前面的 ASGI middleware,它對同一個呼叫回 HTTP `403 insufficient_scope` 與該 tool 的 challenge scope,支援追加授權的 client 就會請使用者同意這個 scope,然後重試。
+6. **管理台回報狀態。** 每次輪詢都會記錄 server 執行哪些功能(`policy_features`);server 頁面與它的 *存取控制* 分頁會顯示**存取規則已執行**,或說明 server 的 middleware 太舊或沒有安裝。
+
+**範例。** 兩條規則(群組 `contractors` 只有一位成員 `u-7`)和兩個有 scope 的 tool,會得到下面這份格式 2 回應(雜湊清單已省略):
+
+```json
+{"format": 2, "hash_version": 1, "audience": "http://127.0.0.1:8000/mcp", "service_id": "…",
+ "tools": {"approved": ["…"], "pending": [], "rejected": []},
+ "rules_version": 1, "unscoped_tools": "allow",
+ "tool_scopes": {"delete_file": {"any_of": ["files:admin", "files:write"], "challenge": "files:write"},
+                 "read_file": {"any_of": ["files:read"], "challenge": "files:read"}},
+ "rules": [{"id": "r1", "effect": "deny", "subject": {"kind": "user", "id": "u-7"}, "tools": ["delete_file"], "expires_at": null},
+           {"id": "r2", "effect": "only", "subject": {"kind": "client", "id": "https://ci.example/client.json"},
+            "tools": ["search", "read_file"], "expires_at": null}],
+ "unchanged": false, "etag": "…", "now": 1795000000}
+```
+
+| Token | `search` | `read_file` | `delete_file` |
+|---|---|---|---|
+| 使用者 `u-1` 透過 Claude Code,scope `files:read` | 允許 | 允許 | 會列出;呼叫 → `needs_scope`,challenge `files:write`(有 gate 時回 403) |
+| 使用者 `u-7`(屬於 `contractors`),scope `files:read files:write` | 允許 | 允許 | 隱藏(`denied_by_rule`,`r1`) |
+| client `https://ci.example/client.json`,scope `files:read files:write` | 允許 | 允許 | 隱藏(`outside_only_rule`,`r2`) |
+
+**實作必須相符的版本。** 套用任何內容之前都會先檢查;不相符時整份回應(或快取)都不採用,繼續沿用先前的 policy,若還沒有任何 policy,所有 tool 維持隱藏。
+
+| 欄位 | 1.6 的值 | 由誰釘住 | Server 不認得這個值時 |
+|---|---|---|---|
+| `hash_version` | 1 | `tests/fixtures/tool_hash_vectors.json`(每個 tool 的標準 JSON 與 SHA-256) | 拒絕這份回應 |
+| `format` | 輪詢帶了 `rules1` 時為 2,否則為 1 | 本文件 | 拒絕這份回應;格式 1 代表只有核准清單 |
+| `rules_version` | 1 | `tests/fixtures/tool_policy_vectors.json`(43 筆判定,加上群組展開) | 拒絕這份回應 |
+| 規則的 `effect` | `deny`、`only` | 同一份向量 | 不認得的效果視為拒絕它列出的 tool(沒列出就是全部) |
+| 快取檔的 `format` | 2(1 只當作核准清單讀取) | `examples/mcp_gate_hooks.py` | 忽略快取 |
+
+MCP Gate 自己的測試會拿 `examples/mcp_gate_hooks.py` 跑這兩份向量檔,所以這個檔案的副本(或其他實作)只要能算出每一筆結果就是正確的。請把 fixtures 一起複製過去,在你的 server 的測試裡做同樣的檢查;MCP Gate 提高版本時,記得更新副本。
+
+**缺少什麼或連不上時。**
+
+| 狀況 | Server 的行為 |
+|---|---|
+| 從未連上 policy feed,也沒有可用的快取 | 所有 tool 隱藏(預設關閉);設 `fail_open=True` 則在收到第一份回應前列出所有 tool |
+| feed 回應過一次,之後連不到 MCP Gate | 最後一份核准清單與規則繼續套用,重啟後也一樣(快取檔,權限 600);`max_cache_age` 可限制快取的最長時間 |
+| 連不到 MCP Gate 期間,某條規則到了 `expires_at` | 到時就不再套用,不必等輪詢 |
+| Server 用的是 1.5 middleware | 只執行核准;規則被忽略;管理台顯示*存取規則未執行 — 請更新 middleware* |
+| Server 沒有 middleware | 什麼都不執行;管理台顯示這台 server 未執行核准 |
+| 請求帶的是 MCP Gate 的 probe token(`mcp_gate_probe`) | 列出所有 tool,不論是否核准、不論規則;所有呼叫都拒絕 |
+| 要立刻撤銷 | 用撤銷清單(撤銷 token 或授權):規則是長期的 policy,不是緊急切斷 |
+
+**接上一台 server。** 把它註冊為服務,註冊一個綁定它為 resource server 的機密 `client_credentials` client(撤銷清單、policy feed 與 tool 回報都用這個 client),再照 README 的完整範例加上 `MCPGateVerifier`、`MCPGateToolPinning` 與 `MCPGateScopeGate`。自帶一份 hooks 檔的 server 用它自己的設定開啟,請見該 server 的設定文件。
+
+### Tool 存取規則
+
+*1.6。* MCP Gate 儲存並評估規則;執行 1.6 版 `MCPGateToolPinning` middleware 的 server 會從 policy feed(格式 2)收到規則,並在一次輪詢內執行(見 [Server 上的 tool 核准](#server-上的-tool-核准))。沒有這個 middleware,或用的是 1.5 版的 server 不會執行,管理台的 server 頁面會說明。缺少 scope 的呼叫:server 也執行 `MCPGateScopeGate` 時,會收到 HTTP 403 [追加授權](#追加授權)要求;否則會收到寫出所需 scope 的 tool 錯誤。
+
+一個 token 能不能呼叫 server 的某個 tool,依下列順序決定,先符合者為準:
+
+1. **未核准**([tool 釘選](#tool-釘選與核准)):隱藏。
+2. 有針對這個 token 的**拒絕規則**列出這個 tool(或 `*`,即所有 tool):隱藏。
+3. 有針對這個 token 的**限定規則**,而 tool 不在其中某一條裡(多條取交集):隱藏。
+4. **Scope。** tool 可以放進 scope(server 可授予的全域 scope,或 server 自己的 scope)。token 持有其中**任一個**就能呼叫;否則 tool 仍會列出,但呼叫會被拒絕並寫出其中一個 scope([追加授權](#追加授權)要求)。不在任何 scope 裡的 tool 預設允許,除非 server 設為**必須有 scope**(`unscoped_tools: require`),此時會隱藏。
+5. 其餘允許。
+
+- **工具組合就是 scope。** 放了 tool 的 scope 就是一個工具組合;一個 tool 可以在多個組合裡,範圍較大的 scope 只是放了較多 tool。每個 tool 有一個**追加授權 scope**,也就是 step-up 時要求的那個:有標記就用標記的,否則用最窄的(tool 最少,再依名稱)。刪除 scope 時,所有 tool 都會移出。指派給 tool 的 scope 必須是 RFC 6749 scope-token(可列印 ASCII,不含空白、`"` 與 `\`),因為它會放進 `WWW-Authenticate: Bearer scope="…"`;新建的 scope 必須符合,舊名稱不符合的會在 1.6 migration 的 log 列出,且不能指派。scope 可以有顯示用的 `title`。
+- **規則對象。** `pat`(這個 server 的個人存取 token,以 jti 指定;OAuth access token 無法單獨指定,因為每次 refresh 的 jti 都會變)、`client`(OAuth client id;所有 PAT 共用 `mcp-gate-console`)、`user`(管理台帳號的 id,也就是其 token 的 `sub`;`client_credentials` token 的 `sub` 是它的 client id)與 `group`。規則以名稱指定 tool(必須是這個 server 的 tool,目前有沒有列出都可以),或 `["*"]`(僅限拒絕);可以有 `note` 與 `expires_at`(UTC),過期後不再套用。
+- **群組**是有名稱的管理台帳號集合。規則可以指定群組;MCP Gate 會在 server 收到之前把它展開成每個成員一條規則,所以 server 只比對 token 的 claim(`jti`、`client_id`、`sub`),成員變動會在下一次輪詢生效。被規則指定的群組不能刪除(否則它的拒絕會失效);帳號刪除時,其成員資格也會一併移除。
+- **上限。** 每個 tool 32 個 scope、每條規則 500 個 tool;每個 server 在群組展開後最多 2,000 條規則、64 KiB 的規則 JSON(`409 access.rules_limit` / `access.rules_too_large`,加入成員會超過時也一樣)。過期的規則不計入。
+- **評估器**是一個純函式 `src/tool_policy/evaluate.py`(只用標準函式庫,方便 server 端 middleware 帶一份),由 `tests/fixtures/tool_policy_vectors.json` 的標準向量釘住,其他實作必須算出相同結果(`rules_version` 1)。輸入:`{"unscoped_tools", "tool_scopes": {"<tool>": {"any_of": [...], "challenge"}}, "rules": [{"id", "effect", "subject": {"kind", "id"}, "tools", "expires_at": <unix 秒> | null}]}`、token 的 claim、tool 名稱、是否已核准與目前時間。輸出:`{"decision": "allowed" | "hidden" | "needs_scope", "reason": "ok" | "not_approved" | "denied_by_rule" | "outside_only_rule" | "missing_scope" | "unscoped_tool_requires_scope", "rule_ids", "scopes", "challenge"}`。效果不明的規則視為拒絕它列出的 tool(沒列出就是全部);對象種類不明的規則對所有 token 都成立。
+- **API**(需管理台 session;寫入會記入稽核,並和 `/api` 其他端點一樣檢查來源):
+  - `GET /api/services/{id}/access`:`unscoped_tools`、每個 tool 的 scope 與追加授權 scope、規則(含對象名稱與 `expired`)、tool 可放入的 scope(`challenge_safe`),以及 `policy`,也就是這個 server 的評估器輸入,群組已展開。`PUT /api/services/{id}/access` `{"unscoped_tools": "allow" | "require"}`(`service_unscoped_tools_set`)。
+  - `GET/PUT /api/services/{id}/tools/{tool_id}/scopes` `{"scopes": [...], "challenge": null | "<其中之一>"}` 取代 tool 的 scope(`tool_scope_set`,記錄前後)。錯誤:`400 access.unknown_scope`、`access.scope_not_permitted`(server 的允許 scope 排除的全域 scope)、`access.scope_name_unsafe`、`access.challenge_not_in_scopes`、`access.too_many_scopes`。
+  - `GET/POST /api/services/{id}/access-rules`、`GET/PUT/DELETE /api/services/{id}/access-rules/{rule_id}`,內容為 `{"effect": "deny" | "only", "subject": {"kind", "id"}, "tools": [...], "note", "expires_at"}`(`tool_rule_create`、`tool_rule_update`、`tool_rule_delete`)。錯誤:`400 access.invalid_effect`、`access.invalid_subject_kind`、`access.subject_not_found`、`access.pat_other_service`、`access.no_tools`、`access.unknown_tool`、`access.wildcard_not_alone`、`access.only_all_tools`、`access.too_many_tools`、`access.expires_in_past`;`404 access.rule_not_found`。
+  - `GET/POST /api/groups`、`GET/PUT/DELETE /api/groups/{id}`、`PUT/DELETE /api/groups/{id}/members/{user_id}`(`group_create`、`group_update`、`group_delete`、`group_member_add`、`group_member_remove`);`409 groups.name_taken`(名稱不分大小寫不得重複)、`409 groups.in_use`、`404 groups.not_found` / `groups.member_not_found`。`GET /api/users` 列出可選的管理台帳號。
+- **管理台。** server 頁面有 **存取控制** 分頁(`?tab=access`):最上方的橫幅說明 server 是否執行這裡的設定(已執行、已停止輪詢、middleware 太舊、沒有 middleware);「不在任何組合中的 tools:允許 / 必須在組合中」開關(會讓已核准的 tools 被隱藏時先確認);每個 tool 所屬的組合(↑ 標示追加授權要求的 scope)與規則數,可逐一編輯(所屬組合,以及追加授權要求的 scope,或由 MCP Gate 選範圍最小的);這台 server 可用的組合,可用「選擇 tools」從組合這一側指派 tools(tool 原本的其他組合不受影響),並可建立、編輯、刪除這台 server 專用的組合(帶標題的 scope);以及存取規則,編輯時可設定類型、對象(這台 server 的 Personal Access Token〔依標籤〕、OAuth Client、帳號或群組)、tools、備註與到期時間(當地時間),已過期的規則以淡色顯示。**工具組合** 頁列出所有 server 的組合(適用所有 server 的組合會列出每台能授予它的 server 的 tools),可建立適用所有 server 或只適用一台的組合。**群組** 頁可建立、改名、刪除群組,加入或移除成員,並列出使用該群組的規則;被規則使用中的群組無法刪除,畫面會列出那些規則。待核准 tool 的審查卡片可以 **核准並放入組合**,一步完成。「簽發 Personal Token」會先列出這台 server 的組合,並註明每個組合能呼叫哪些 tools。全域 scope 清單(OAuth Client 頁)也能編輯標題。server 專用的 scope 從「總覽」分頁移到「存取控制」分頁。
+- **檢查誰能呼叫什麼。** `GET /api/services/{id}/access/check` 以 server 收到的同一份 policy 執行評估器，對 server 的每個 tool（已不再列出的除外）回傳 `decision`（`allowed`、`needs_scope`、`hidden`）、`reason`、它的 `scopes`、追加授權要求的 `challenge` 與決定結果的 `rules`，另附 `counts`。對象可以是 `jti`（簽給這台 server 的 token：個人、OAuth access 或 refresh token，用它自己的 subject、client 與 scopes），或是一個假設：`client_id`（`client_credentials` token）、`user_id`，或 `group_id`（該群組的成員，群組還沒有成員也可以）；使用者與群組成員可以再搭配 `client_id`。`scope`（以空白分隔）會加到對象原有的 scopes 上。這個端點是唯讀的：不儲存、不簽章、不記入稽核，也不連線到 server。錯誤：`400 access.check_subject`（沒有對象、`jti` 搭配其他對象，或同時指定使用者與群組）、`400 access.subject_not_found`、`400 access.token_other_service`、`400 access.check_invalid_scope`（不是合法的 scope-token，或超過 64 個）。管理台在三個地方使用它。server 頁面的 **Inspect as** 會在選單旁顯示 MCP Gate 對所選 token 的判定；以該 token 身分 *從 Server 重新整理* 後，會拿 server 自己列出的清單和判定比對。執行 middleware 的 server 會把所有 tool 列給 MCP Gate 檢視用的 token 副本（帶有 `mcp_gate_probe`），所以清單中出現被隱藏的 tool 是預期的，標為 *只列給 MCP Gate*；1.5 版 middleware 會忽略規則與 scope，沒有 middleware 的 server 則是列出什麼 token 就看到什麼，因此在這兩種情況下，清單中出現被隱藏的 tool 會標為不一致（*server 有列出*），判定允許但 server 沒有列出的 tool 也一樣。**token 頁面** 會顯示 *這張 token 能呼叫的 tools*，server 沒有執行判定時另加說明。**存取控制** 分頁有 **假設檢查** 表單：選擇 Personal token、OAuth Client、使用者或群組成員（後兩者可再指定透過哪個 client），加上要額外加入的 scopes，就能看到每個 tool 的判定。
+- **升級到 1.6。** Migration `b5d7f9a1c3e6` 新增資料表 `tool_scopes`、`tool_access_rules`、`user_groups`、`user_group_members`,新增欄位 `services.unscoped_tools`(既有 server 皆為 `allow`)、`oauth_clients.policy_features` 與兩個 scope 資料表的 `title`,並把 client、授權請求與授權碼、token、同意紀錄的 `scope` 欄位改為 `TEXT`(帶很多組合 scope 的 token 在 PostgreSQL 上會超過 `VARCHAR(512)`);`scope` 參數現在最長 4,096 字元。不回填任何資料,所以在管理員指派 scope 或新增規則之前,一切照舊。在 PostgreSQL 上,若之後存過超過 512 字元的 scope,降版會失敗。
+
+### 追加授權
+
+*1.6。* token 缺少某個 tool 需要的 scope 時,這個 tool 仍會列出,但呼叫會收到 **HTTP 403** 與 `WWW-Authenticate: Bearer error="insufficient_scope", scope="<challenge>", resource_metadata="<protected resource metadata 網址>", error_description="<原因>"`(RFC 6750 §3.1,MCP 授權的追加授權 step-up)。支援追加授權的 client 會請使用者再授權一次、加上這個 scope,然後重試呼叫。MCP client 只在真正的 403 時才會重新授權,HTTP 200 裡的 tool 錯誤不會觸發。所以這個 403 必須由一個在 FastMCP 回應之前執行的 ASGI middleware 送出。
+
+[`examples/mcp_gate_hooks.py`](../examples/mcp_gate_hooks.py) 裡的 `MCPGateScopeGate` 就是這個 middleware。它和 `MCPGateToolPinning` 一起放在 server 的 HTTP app 上,使用同一個評估器:`mcp.run(transport="http", middleware=[Middleware(MCPGateScopeGate, pinning=pinning, server=mcp)])`(完整範例見 README)。
+
+- **回覆什麼。** 每個 `POST` 它都會在 app 執行前先讀 JSON-RPC body。只有呼叫已核准 tool、而判定為 `needs_scope` 的 `tools/call` 會收到 403。body 是 JSON-RPC 錯誤(`code` -32001,`message` 是原因,`data` 是 `{"error": "insufficient_scope", "scope"}`),帶著請求的 `id`。其他請求原封不動交給 app:其他 method(有 MCP 2026-07-28 的 `Mcp-Method` header 時連 body 都不讀)、不存在、未核准或被規則隱藏的 tool(pinning middleware 仍會當成不存在的 tool 拒絕,所以 403 不會透露隱藏的 tool)、MCP Gate 的 probe token、缺少 server `required_scopes` 的 token(由 FastMCP 自己回應)、所有 `GET`(SSE 串流)與 `DELETE`。app 開始回應後它就不再改動,串流回應不受影響。
+- **Body 上限。** `max_body`(預設 4 MiB)。超過的 body(依 `Content-Length` 或實際讀到的量)整個交給 app,由 pinning middleware 以下面的 tool 錯誤拒絕。
+- **舊式 JSON-RPC batch。** 只有每則訊息都是需要同一個 scope 的 `tools/call` 時才回 403(body 是錯誤陣列);其他 batch 照常交給 app,逐一拒絕。
+- **要求的 scope。** 預設只寫 tool 的 challenge scope,也就是 MCP 2026-07-28 與 RFC 6750 的定義:client 以這個 scope 和它已有的 scope 的聯集重新授權。Claude Code、FastMCP 的 `client_credentials` client 和 claude.ai 都這樣做。`challenge_includes_token_scopes=True` 會一併列出 token 目前的 scope(不含 `offline_access`),給會用要求內容取代原有 scope 的 client 使用,這是 MCP 2025-11-25 建議 server 對這類 client 採用的做法。代價是 Claude Code 用個人存取 token 時,會把列出的每個 scope 都顯示成「required」。
+- **原因說明**寫出 scope,並說明這種 token 能怎麼做。個人存取 token(`client_id` 為 `mcp-gate-console`)無法增加 scope:要用這個 scope 發一個新的(*Tokens → Issue token*)。`client_credentials` token(`sub` 等於 `client_id`):申請帶這個 scope 的 token;MCP Gate 拒絕時,要由管理員允許這個 client 使用該 scope。使用者的 token:重新登入並同意這個 scope,或改用帶有它的個人存取 token。pinning middleware 的 tool 錯誤也是同一段文字(`Tool '<name>' requires the scope '<scope>', which …`),所以沒有 gate 的 server,或不理會 403 的 client,一樣會顯示它。
+- **同意畫面。** 每個要求的 scope 會列出它在這台 server 上能使用的已核准 tool。使用者之前已同意過這個 client 存取這台 server(記住的同意,否則是透過它取得的最新 access token)時,畫面會顯示「要求更多權限」,標出新增的 scope,以及先前無法呼叫的 tool:在新 scope 裡的 tool,或在那次同意之後才加入已授予 scope 的 tool。「記住這次的決定」(和以前一樣)會保留記住過的 scope 與這次同意的 scope 的聯集,所以只要求新 scope 的追加授權不會讓舊的被忘掉。同意的稽核紀錄會記下 `step_up` 與 `added_scopes`。手動註冊(受信任)的 client 仍會略過同意畫面,所以它們的追加授權不會詢問,只受 client 允許的 scope 限制。
+- **不會重複循環。** 一次呼叫只收到一次 403。拿不到 scope 的 client 會停下:允許的 scope 不含它的 `client_credentials` client 會收到 MCP Gate token endpoint 的 `invalid_scope`(`scope not permitted: <scope>`);個人存取 token 無法升級。
+
+**實測過的 client**(2026-11-25,MCP Gate 1.6 開發版與 FastMCP 4.1.5,server 為 README 的完整範例):
+
+| Client | 登入方式 | 結果 |
+|---|---|---|
+| Claude Code 2.1.318,互動模式 | OAuth(Client ID Metadata Document) | **會追加授權。** 詢問「needs additional permissions for this tool … Re-authenticate now?」,開啟同意畫面要求 challenge scope 加上它已有的 scope,然後重試一次呼叫,成功。 |
+| Claude Code 2.1.318,`claude -p`(無介面) | OAuth | 不會自行追加授權。回報 `MCP server "<name>" needs additional permissions (scope: "<scope>") — run /mcp to re-authenticate`;執行 `claude mcp login <name>`(會要求聯集)後呼叫成功。 |
+| Claude Code 2.1.318 | header 裡的個人存取 token | 一次 403,不會循環。顯示 `Insufficient scope: required "<scope>"`,不會顯示原因說明。請發一個帶這個 scope 的新 token。 |
+| FastMCP 4.1.5 `ClientCredentialsOAuthProvider` | `client_credentials` | **會追加授權。** 以原有 scope 和 challenge 的聯集申請新 token,重試,成功。 |
+| 同上,但 client 允許的 scope 不含它 | `client_credentials` | 一次 403,之後 MCP Gate 拒絕發 token:`OAuthTokenError … invalid_scope … scope not permitted: <scope>`。不會循環。 |
+| FastMCP 4.1.5 `BearerAuth` | 個人存取 token | 一次 403。呼叫拋出 `MCPError`,內容是原因說明("A personal access token cannot gain scopes: issue a new one …")。 |
+| VS Code、Codex、Cursor | | 未測試:測試機上沒有安裝。2026 年 2 月的回報指出 Cursor 不會追加授權。這些 client 的使用者會看到原因說明;也可以把該 scope 設為預設(首次登入時就授予)。 |
 
 ### 連接 MCP client
 
@@ -231,7 +343,7 @@ MCP Gate 只記錄這些決定;它不在 client 與 server 之間,所以單靠�
 | OAuth(公開) | `GET /.well-known/oauth-authorization-server` · `GET /.well-known/openid-configuration` · `GET /.well-known/jwks.json` · `POST /oauth/register` · `GET /oauth/authorize` · `GET/POST /oauth/authorize/requests/{id}[/decision]`(同意頁)· `POST /oauth/token` · `POST /oauth/revoke` · `POST /oauth/introspect` |
 | Resource server | `POST /oauth/revoked`(撤銷清單)· `POST /oauth/usage`(使用回報)· `POST /oauth/policy`(tool policy feed)· `POST /oauth/tool-report`(tool 回報);需綁定到該 server 的 confidential client,見[撤銷清單](#撤銷清單)與 [Server 上的 tool 核准](#server-上的-tool-核准) |
 | 管理台 session | `GET /api/session/status` · `POST /api/session/setup` · `POST /api/session/login` · `POST /api/session/logout` · `GET /api/session/me` · `PUT /api/session/me/{profile,password}` · `GET /api/session/oauth/{github,google}/{start,callback}` |
-| 管理 API(需登入) | `/api/services*` · `/api/client-config` · `/api/oauth/{clients,scopes,tokens,consents,keys,activity,overview,snippets}` · `/api/discovery/*` · `/api/marketplace*` · `/api/managed*` · `/api/byo-mcp*` · `/api/stats/*` · `/api/audit/*` · `/api/system/*` |
+| 管理 API(需登入) | `/api/services*`(含 `/api/services/{id}/access`、`…/access-rules*`、`…/tools/{tool_id}/scopes`,見 [Tool 存取規則](#tool-存取規則))· `/api/groups*` · `/api/users` · `/api/client-config` · `/api/oauth/{clients,scopes,tokens,consents,keys,activity,overview,snippets}` · `/api/discovery/*` · `/api/marketplace*` · `/api/managed*` · `/api/byo-mcp*` · `/api/stats/*` · `/api/audit/*` · `/api/system/*` |
 | 維運 | `GET /health` · `WS /ws/services`(服務狀態即時推播) |
 
 用腳本呼叫管理 API 時,先 `POST /api/session/login`,之後每個請求都要帶 `mcp_session` cookie、以 `X-Session-Binding` 標頭帶上登入回應裡的 `session_binding` 值,寫入請求還要帶同源的 `Origin` 標頭。
