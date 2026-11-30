@@ -38,6 +38,8 @@ services can no longer share one audience.
 
 **1.5.0 (2026-11-23), know your tools.** Every tool a server lists is pinned by a hash, and a new or changed tool waits for an admin's approval; servers using the FastMCP middleware hide it until then, through a new tool policy feed (closed by default when the feed was never reached). A built-in poisoning scan flags hidden characters, injected instructions, shadowing, secrets and suspicious URLs on the approval card. MCP 2026-07-28: `server/discover`, stateless servers, `application_type`, and a deprecation notice for dynamic client registration. Ready-made configuration for Claude Code, Cursor, VS Code and Codex on every server's page.
 
+**1.6.0 (2026-11-30), who may call what.** Tools go into scopes (bundles), and rules deny tools to a personal access token, client, user or group, or limit them to a set of tools. The rules reach each server in the tool policy feed and the FastMCP middleware enforces them there, so no request goes through MCP Gate. A call that lacks a scope gets a step-up challenge (`WWW-Authenticate: … scope=`) and the consent page lists the tools each scope unlocks. The console has an Access tab per server and Bundles and Groups pages; Inspect as shows which tools a token may and may not call, and a What if form checks a subject before anything is issued.
+
 See [CHANGELOG.md](CHANGELOG.md) for the details.
 
 ## How the next versions fit together
@@ -54,7 +56,6 @@ MCP Gate will govern two kinds of server from one console:
 
 | Version | What you get |
 |---|---|
-| **1.6: who may call what** | **Tool-level policy:** map tools to scopes and allow or deny tools per token or client. The rules reach your servers through the policy feed and are enforced by the same `MCPGateVerifier` / FastMCP middleware as in the README example, extended, so no request goes through MCP Gate. **Step-up:** a call that needs more answers with `WWW-Authenticate: … scope=`, and the client asks for it. **Tool bundles** to grant a set of tools at once. **"Inspect as"** shows which tools a token may and may not call. |
 | **1.7: see every call** | An audit of tool calls (tool, caller, result and time; arguments are not recorded by default). Latency and errors per tool. Quotas. OpenTelemetry export. Alerts. |
 | **1.8: catalog and supply chain** | The Marketplace syncs with the official MCP Registry. Server versions are pinned, and an upgrade is reviewed before it runs. Image signatures are checked. Sandbox limits for the servers MCP Gate runs. |
 | **1.9: a proxy for third-party servers** | An opt-in proxy at `/mcp/<bundle>`, **off by default**, for servers you cannot change. It reaches the upstream server with token exchange or stored upstream credentials, never by passing the client's token through. |
