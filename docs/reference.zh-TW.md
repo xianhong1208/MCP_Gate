@@ -280,6 +280,18 @@ MCP Gate 自己的測試會拿 `examples/mcp_gate_hooks.py` 跑這兩份向量�
 - **檢查誰能呼叫什麼。** `GET /api/services/{id}/access/check` 以 server 收到的同一份 policy 執行評估器，對 server 的每個 tool（已不再列出的除外）回傳 `decision`（`allowed`、`needs_scope`、`hidden`）、`reason`、它的 `scopes`、追加授權要求的 `challenge` 與決定結果的 `rules`，另附 `counts`。對象可以是 `jti`（簽給這台 server 的 token：個人、OAuth access 或 refresh token，用它自己的 subject、client 與 scopes），或是一個假設：`client_id`（`client_credentials` token）、`user_id`，或 `group_id`（該群組的成員，群組還沒有成員也可以）；使用者與群組成員可以再搭配 `client_id`。`scope`（以空白分隔）會加到對象原有的 scopes 上。這個端點是唯讀的：不儲存、不簽章、不記入稽核，也不連線到 server。錯誤：`400 access.check_subject`（沒有對象、`jti` 搭配其他對象，或同時指定使用者與群組）、`400 access.subject_not_found`、`400 access.token_other_service`、`400 access.check_invalid_scope`（不是合法的 scope-token，或超過 64 個）。管理台在三個地方使用它。server 頁面的 **Inspect as** 會在選單旁顯示 MCP Gate 對所選 token 的判定；以該 token 身分 *從 Server 重新整理* 後，會拿 server 自己列出的清單和判定比對。執行 middleware 的 server 會把所有 tool 列給 MCP Gate 檢視用的 token 副本（帶有 `mcp_gate_probe`），所以清單中出現被隱藏的 tool 是預期的，標為 *只列給 MCP Gate*；1.5 版 middleware 會忽略規則與 scope，沒有 middleware 的 server 則是列出什麼 token 就看到什麼，因此在這兩種情況下，清單中出現被隱藏的 tool 會標為不一致（*server 有列出*），判定允許但 server 沒有列出的 tool 也一樣。**token 頁面** 會顯示 *這張 token 能呼叫的 tools*，server 沒有執行判定時另加說明。**存取控制** 分頁有 **假設檢查** 表單：選擇 Personal token、OAuth Client、使用者或群組成員（後兩者可再指定透過哪個 client），加上要額外加入的 scopes，就能看到每個 tool 的判定。
 - **升級到 1.6。** Migration `b5d7f9a1c3e6` 新增資料表 `tool_scopes`、`tool_access_rules`、`user_groups`、`user_group_members`,新增欄位 `services.unscoped_tools`(既有 server 皆為 `allow`)、`oauth_clients.policy_features` 與兩個 scope 資料表的 `title`,並把 client、授權請求與授權碼、token、同意紀錄的 `scope` 欄位改為 `TEXT`(帶很多組合 scope 的 token 在 PostgreSQL 上會超過 `VARCHAR(512)`);`scope` 參數現在最長 4,096 字元。不回填任何資料,所以在管理員指派 scope 或新增規則之前,一切照舊。在 PostgreSQL 上,若之後存過超過 512 字元的 scope,降版會失敗。
 
+### 配額
+
+配額限制某個對象每分鐘、每天(或兩者)最多能呼叫一台 server 的某些 tool 幾次。MCP Gate 儲存配額、統計當天的呼叫次數,並把兩者送給 server。拒絕呼叫的是 server,因為 MCP Gate 不在請求路徑上。
+
+- **對象。** 個人存取 token(`pat`,填 `jti`)、OAuth client(`client`)、使用者(`user`)、群組(`group`)或所有人(`everyone`)。群組的每位成員、`everyone` 底下的每個呼叫者,各自擁有完整額度。client 的配額由它的所有使用者共用。
+- **Tool。** 額度是所列 tool 合計的次數,`["*"]` 代表全部 tool。要每個 tool 各自限制,就為每個 tool 各建一個配額。
+- **多個配額。** 所有符合的配額都還有額度,呼叫才會放行。額度至少為 1;要完全擋掉某個 tool,請用 deny 規則。
+- **計入的呼叫。** server 放行的每次呼叫都算,執行失敗的也算。被拒絕的呼叫、呼叫不存在的 tool 不算。
+- **一天**以 MCP Gate 主機的日曆日為準。用量來自 [Tool 呼叫回報](#tool-呼叫回報),所以 server 有回報呼叫時,它的多個程序才會共用每日額度。
+- **API**(需要管理台 session,會寫入稽核):`GET/POST /api/services/{id}/quotas` 與 `PUT/DELETE /api/services/{id}/quotas/{quota_id}`,內容為 `{"subject": {"kind", "id"}, "tools": [...], "per_minute", "per_day", "note"}`。一台 server 最多收到 2,000 個配額,群組的配額依成員數計算。還有配額的群組不能刪除。
+- **Feed。** `features` 帶有 `quotas1` 時,`POST /oauth/policy` 會多回傳 `quotas_version`(1)與 `quotas`,其中群組已展開為成員。`quota_usage` 包含 `day_start`、`day_end`(unix 時間)與 `used`:`{配額 id: {呼叫者: 次數}}`,只列每日額度。呼叫者是 `jti`、`client_id` 或 `sub`。用量不計入 `etag`,回應為 `unchanged` 時也會附上。
+
 ### 追加授權
 
 *1.6。* token 缺少某個 tool 需要的 scope 時,這個 tool 仍會列出,但呼叫會收到 **HTTP 403** 與 `WWW-Authenticate: Bearer error="insufficient_scope", scope="<challenge>", resource_metadata="<protected resource metadata 網址>", error_description="<原因>"`(RFC 6750 §3.1,MCP 授權的追加授權 step-up)。支援追加授權的 client 會請使用者再授權一次、加上這個 scope,然後重試呼叫。MCP client 只在真正的 403 時才會重新授權,HTTP 200 裡的 tool 錯誤不會觸發。所以這個 403 必須由一個在 FastMCP 回應之前執行的 ASGI middleware 送出。
@@ -387,7 +399,7 @@ mcp.run(transport="http", middleware=[Middleware(MCPGateScopeGate, pinning=pinni
 | OAuth(公開) | `GET /.well-known/oauth-authorization-server` · `GET /.well-known/openid-configuration` · `GET /.well-known/jwks.json` · `POST /oauth/register` · `GET /oauth/authorize` · `GET/POST /oauth/authorize/requests/{id}[/decision]`(同意頁)· `POST /oauth/token` · `POST /oauth/revoke` · `POST /oauth/introspect` |
 | Resource server | `POST /oauth/revoked`(撤銷清單)· `POST /oauth/usage`(使用回報)· `POST /oauth/policy`(tool policy feed)· `POST /oauth/tool-report`(tool 回報)· `POST /oauth/calls`(tool 呼叫回報);需綁定到該 server 的 confidential client,見[撤銷清單](#撤銷清單)、[Server 上的 tool 核准](#server-上的-tool-核准)與 [Tool 呼叫回報](#tool-呼叫回報) |
 | 管理台 session | `GET /api/session/status` · `POST /api/session/setup` · `POST /api/session/login` · `POST /api/session/logout` · `GET /api/session/me` · `PUT /api/session/me/{profile,password}` · `GET /api/session/oauth/{github,google}/{start,callback}` |
-| 管理 API(需登入) | `/api/services*`(含 `/api/services/{id}/access`、`…/access-rules*`、`…/tools/{tool_id}/scopes`,見 [Tool 存取規則](#tool-存取規則))· `/api/groups*` · `/api/users` · `/api/client-config` · `/api/oauth/{clients,scopes,tokens,consents,keys,activity,overview,snippets}` · `/api/discovery/*` · `/api/marketplace*` · `/api/managed*` · `/api/byo-mcp*` · `/api/stats/*` · `/api/tool-calls` · `/api/audit/*` · `/api/system/*` |
+| 管理 API(需登入) | `/api/services*`(含 `/api/services/{id}/access`、`…/access-rules*`、`…/quotas*`、`…/tools/{tool_id}/scopes`,見 [Tool 存取規則](#tool-存取規則))· `/api/groups*` · `/api/users` · `/api/client-config` · `/api/oauth/{clients,scopes,tokens,consents,keys,activity,overview,snippets}` · `/api/discovery/*` · `/api/marketplace*` · `/api/managed*` · `/api/byo-mcp*` · `/api/stats/*` · `/api/tool-calls` · `/api/audit/*` · `/api/system/*` |
 | 維運 | `GET /health` · `WS /ws/services`(服務狀態即時推播) |
 
 用腳本呼叫管理 API 時,先 `POST /api/session/login`,之後每個請求都要帶 `mcp_session` cookie、以 `X-Session-Binding` 標頭帶上登入回應裡的 `session_binding` 值,寫入請求還要帶同源的 `Origin` 標頭。

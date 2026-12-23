@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 from db.models import (
     TOOL_BASELINE_ACTOR, TOOL_SOURCE_SCAN, TOOL_STATE_APPROVED, TOOL_STATE_PENDING, AdminSession, AdminUser, AuditLog,
     ManagedMcpProcess, MCPTool, MCPToolVersion, OAuthAuthorizationCode, OAuthAuthorizationRequest, OAuthClient,
-    OAuthConsent, OAuthScope, OAuthSigningKey, OAuthToken, Service, ServiceScope, TokenUsage, ToolAccessRule,
+    OAuthConsent, OAuthScope, OAuthSigningKey, OAuthToken, Service, ServiceScope, TokenUsage, ToolAccessRule, ToolQuota,
     ToolCall, ToolScope, UserGroup, UserGroupMember, UserMcpDefinition, local_now, utc_now,
 )
 from src.tool_pinning.hashing import canonical_json, tool_hash
@@ -500,6 +500,51 @@ class ToolAccessRuleCRUD:
         db.commit()
 
 
+class ToolQuotaCRUD:
+    """Call quotas of a server (ToolQuota)."""
+
+    @staticmethod
+    def list_for_service(db: Session, service_id) -> List[ToolQuota]:
+        return (db.query(ToolQuota).filter(ToolQuota.service_id == _uuid(service_id))
+                .order_by(ToolQuota.created_at, ToolQuota.id).all())
+
+    @staticmethod
+    def get_in_service(db: Session, service_id, quota_id) -> Optional[ToolQuota]:
+        qid, sid = _uuid(quota_id), _uuid(service_id)
+        if qid is None or sid is None:
+            return None
+        return db.query(ToolQuota).filter(ToolQuota.id == qid, ToolQuota.service_id == sid).first()
+
+    @staticmethod
+    def list_for_subject(db: Session, kind: str, subject_id: str) -> List[ToolQuota]:
+        return (db.query(ToolQuota).filter(ToolQuota.subject_kind == kind,
+                                                ToolQuota.subject_id == subject_id)
+                .order_by(ToolQuota.created_at).all())
+
+    @staticmethod
+    def create(db: Session, **fields) -> ToolQuota:
+        now = local_now()
+        quota = ToolQuota(created_at=now, updated_at=now, **fields)
+        db.add(quota)
+        db.commit()
+        db.refresh(quota)
+        return quota
+
+    @staticmethod
+    def update(db: Session, quota: ToolQuota, **fields) -> ToolQuota:
+        for key, value in fields.items():
+            setattr(quota, key, value)
+        quota.updated_at = local_now()
+        db.commit()
+        db.refresh(quota)
+        return quota
+
+    @staticmethod
+    def delete(db: Session, quota: ToolQuota) -> None:
+        db.delete(quota)
+        db.commit()
+
+
 class UserGroupCRUD:
     """Groups of console users and their members (#37)."""
 
@@ -674,6 +719,16 @@ class ToolCallCRUD:
             rows.append({"service_id": service_id, "service_name": names.get(service_id), "audience": audience,
                          "tool_name": name, "calls": sum(counts.values()), **counts, "p50_ms": p50, "p95_ms": p95})
         return rows, len(tools)
+
+    @staticmethod
+    def count_by_caller(db: Session, audience: str, since: datetime) -> list:
+        """(tool, jti, client_id, sub, calls) of a server's calls since then, without the ones it refused (denied) and
+        the ones to unknown tools."""
+        # + "": SQLite would otherwise take the index on audience and read the server's whole history for one day
+        return (db.query(ToolCall.tool_name, ToolCall.jti, ToolCall.client_id, ToolCall.sub, func.count())
+                .filter(ToolCall.audience + "" == audience, ToolCall.started_at >= since,
+                        ToolCall.outcome.notin_(("denied", "not_found")))
+                .group_by(ToolCall.tool_name, ToolCall.jti, ToolCall.client_id, ToolCall.sub).all())
 
     @staticmethod
     def delete_older_than(db: Session, cutoff: datetime) -> int:
