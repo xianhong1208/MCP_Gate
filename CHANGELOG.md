@@ -7,6 +7,7 @@ All notable changes to MCP Gate (formerly MCP Center) are documented here. The f
 ### Added
 
 - **Servers can report their tool calls** (#41). `POST /oauth/calls` takes batches of up to 500 calls from a server's resource-server client and stores tool, caller, outcome, a reason code, start time and duration; arguments, results and error messages are not recorded. MCP Gate looks up the caller from the token itself, and a batch sent twice is stored once. Calls are kept for 90 days (`scheduler.tool_call_retention_days`, env `TOOL_CALL_RETENTION_DAYS`). The migration adds one table, `tool_calls`, and changes no existing one.
+- **`MCPGateToolAudit` sends the reports** (#41): a FastMCP middleware in `examples/mcp_gate_hooks.py`, first in the list, that records every call including refused ones; `MCPGateScopeGate(audit=...)` adds the calls answered with a step-up challenge. It sends in the background, keeps up to 10,000 calls while MCP Gate is away (optionally in a file, `spool_file`) and says how many it had to drop. To use it, copy the new hooks file next to your server and add the middleware; servers with the 1.6 file keep working and report nothing.
 
 ## [1.6.0] — 2026-11-30
 

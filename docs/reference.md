@@ -252,7 +252,7 @@ MCP Gate's own tests run `examples/mcp_gate_hooks.py` against both vector files,
 | A request carries MCP Gate's probe token (`mcp_gate_probe`) | Every tool listed, approved or not and whatever the rules; every call refused |
 | Revoke now | Use the revocation feed (revoke the token or the grant): rules are for standing policy, not emergency cut-off |
 
-**Wiring a server.** Register it as a service, register a confidential `client_credentials` client bound to it as its resource server (the same client reads the revocation feed, the policy feed and the tool report), then add `MCPGateVerifier`, `MCPGateToolPinning` and `MCPGateScopeGate` as in the README's complete example. A server that carries its own copy of the hooks file switches it on with its own setting; see that server's configuration docs.
+**Wiring a server.** Register it as a service, register a confidential `client_credentials` client bound to it as its resource server (the same client reads the revocation feed, the policy feed and the tool report), then add `MCPGateVerifier`, `MCPGateToolAudit`, `MCPGateToolPinning` and `MCPGateScopeGate` as in the README's complete example. A server that carries its own copy of the hooks file switches it on with its own setting; see that server's configuration docs.
 
 ### Tool access rules
 
@@ -308,7 +308,22 @@ Who may call which tool of a server is decided in this order, first match wins:
 
 ### Tool call reports
 
-Servers verify tokens offline, so MCP Gate only knows about a tool call when the server reports it. `POST /oauth/calls` (form-encoded, authenticated like `/oauth/revoked`; `tool_call_report_endpoint` in the metadata) takes `calls`, a JSON array of at most 500 objects, body up to 1 MiB:
+Servers verify tokens offline, so MCP Gate only knows about a tool call when the server reports it. `MCPGateToolAudit` in [`examples/mcp_gate_hooks.py`](../examples/mcp_gate_hooks.py) is a FastMCP middleware that does:
+
+```python
+audit = MCPGateToolAudit(verifier, spool_file="mcp_gate_calls.jsonl")   # spool_file is optional
+mcp = FastMCP(name="demo", auth=auth, middleware=[audit, pinning])      # the audit first
+mcp.run(transport="http", middleware=[Middleware(MCPGateScopeGate, pinning=pinning, server=mcp, audit=audit)])
+```
+
+- **Order matters.** First in the list, it also sees the calls `MCPGateToolPinning` refuses. `MCPGateScopeGate` answers before any middleware runs, so it needs `audit=audit` to record its challenges.
+- **In the background.** Calls are sent every `flush_interval` seconds (10); a tool call never waits for MCP Gate.
+- **When MCP Gate is away**, up to `queue_size` calls (10,000) wait in memory. Beyond that the oldest are dropped, and MCP Gate is told how many.
+- **Restarts.** Calls waiting in memory are lost when the process ends, unless your server calls `await audit.close()` on shutdown. With `spool_file` they are also kept in a file (mode 600: tool names and token ids, no tokens) and sent after the restart. Each server process needs its own file.
+- **Recorded reasons** for a refused call: `not_approved`, `denied_by_rule`, `outside_only_rule`, `unscoped_tool_requires_scope`, `missing_scope`. For a failed call, the exception's class name.
+- **An MCP Gate older than 1.7** has no endpoint for it: the middleware logs that once and tries again every 5 minutes.
+
+For other implementations: `POST /oauth/calls` (form-encoded, authenticated like `/oauth/revoked`; `tool_call_report_endpoint` in the metadata) takes `calls`, a JSON array of at most 500 objects, body up to 1 MiB:
 
 | Field | Content |
 |---|---|
@@ -316,7 +331,7 @@ Servers verify tokens offline, so MCP Gate only knows about a tool call when the
 | `jti` | The id of the token the call was made with. MCP Gate looks up the client and the user from it. |
 | `tool` | The tool name as requested. A name over 128 characters is shortened. |
 | `outcome` | `ok`, `error`, `invalid_arguments`, `not_found`, `cancelled` or `denied`. |
-| `reason` | Optional: a code or an exception class name (`needs_scope`, `ValueError`), up to 64 characters. Do not send error messages: they can quote user data. |
+| `reason` | Optional: a code or an exception class name (`missing_scope`, `ValueError`), up to 64 characters. Do not send error messages: they can quote user data. |
 | `started_at` | Unix time. A time in the future is stored as the time of the report. |
 | `duration_ms` | Optional. |
 

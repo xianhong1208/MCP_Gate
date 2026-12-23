@@ -92,8 +92,8 @@ def test_tpmw_003_example_needs_nothing_from_mcp_gate():
             roots.update(a.name.split(".")[0] for a in node.names)
         elif isinstance(node, ast.ImportFrom) and node.module:
             roots.add(node.module.split(".")[0])
-    assert roots <= {"__future__", "asyncio", "hashlib", "json", "logging", "os", "re", "tempfile", "time", "uuid",
-                     "typing", "urllib", "httpx", "fastmcp", "jwt"}, roots
+    assert roots <= {"__future__", "asyncio", "collections", "hashlib", "json", "logging", "os", "re", "tempfile", "time",
+                     "uuid", "typing", "urllib", "httpx", "fastmcp", "jwt"}, roots
 
 
 # ---- a FastMCP server with the middleware -----------------------------------------------------------------------
