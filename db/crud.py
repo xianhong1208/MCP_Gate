@@ -610,6 +610,35 @@ class ToolCallCRUD:
         return len(new)
 
     @staticmethod
+    def search(db: Session, *, service_id=None, tool: Optional[str] = None, outcome: Optional[str] = None,
+               caller: Optional[str] = None, since: Optional[datetime] = None, limit: int = 50, offset: int = 0):
+        """([(call, server name, user email)], total), newest first."""
+        users = {}  # a user's token has the user id as its sub; a client's own token has the client_id
+        q = db.query(ToolCall)
+        if service_id:
+            q = q.filter(ToolCall.service_id == service_id)
+        if tool:
+            q = q.filter(ToolCall.tool_name.icontains(tool, autoescape=True))
+        if outcome:
+            q = q.filter(ToolCall.outcome == outcome)
+        if since:
+            q = q.filter(ToolCall.started_at >= since)
+        if caller:
+            named = db.query(AdminUser.id).filter(or_(AdminUser.email.icontains(caller, autoescape=True),
+                                                      AdminUser.username.icontains(caller, autoescape=True)))
+            q = q.filter(or_(ToolCall.sub.in_([str(user_id) for (user_id,) in named]),
+                             *(column.icontains(caller, autoescape=True) for column in
+                               (ToolCall.client_name, ToolCall.client_id, ToolCall.token_label))))
+        total = q.count()
+        rows = (q.add_columns(Service.name).outerjoin(Service, ToolCall.service_id == Service.id)
+                .order_by(ToolCall.started_at.desc(), ToolCall.id).offset(offset).limit(limit).all())
+        ids = {_uuid(call.sub) for call, _ in rows} - {None}
+        if ids:
+            users = {str(i): email for i, email in
+                     db.query(AdminUser.id, AdminUser.email).filter(AdminUser.id.in_(ids))}
+        return [(call, name, users.get(call.sub)) for call, name in rows], total
+
+    @staticmethod
     def delete_older_than(db: Session, cutoff: datetime) -> int:
         deleted = db.query(ToolCall).filter(ToolCall.started_at < cutoff).delete(synchronize_session=False)
         db.commit()

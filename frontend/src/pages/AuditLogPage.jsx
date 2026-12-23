@@ -51,6 +51,7 @@ const ACTION_KEYS = [
   'tool_reject',
   'tool_approve_all',
   'tool_report',
+  'tool_calls_dropped',
   'tool_scope_set',
   'tool_rule_create',
   'tool_rule_update',

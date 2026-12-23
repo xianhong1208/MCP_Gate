@@ -323,6 +323,8 @@ mcp.run(transport="http", middleware=[Middleware(MCPGateScopeGate, pinning=pinni
 - **Recorded reasons** for a refused call: `not_approved`, `denied_by_rule`, `outside_only_rule`, `unscoped_tool_requires_scope`, `missing_scope`. For a failed call, the exception's class name.
 - **An MCP Gate older than 1.7** has no endpoint for it: the middleware logs that once and tries again every 5 minutes.
 
+In the console, **Tool Calls** lists the reported calls, newest first: the last 7 days by default, filtered by server, tool, caller (email, client or token label), outcome and period, with a CSV export of up to 10,000 calls. A server's page links to its own calls. `GET /api/tool-calls` (console session) takes the same filters: `service_id`, `tool`, `caller`, `outcome`, `hours`, `page`, `page_size`.
+
 For other implementations: `POST /oauth/calls` (form-encoded, authenticated like `/oauth/revoked`; `tool_call_report_endpoint` in the metadata) takes `calls`, a JSON array of at most 500 objects, body up to 1 MiB:
 
 | Field | Content |
@@ -365,6 +367,7 @@ Each server's page has a **Connect a client** panel (also reached from the plug 
 | **Tokens · Issue Token** | Every token issued by MCP Gate — OAuth grants and PATs — with revoke, expiry and last-use information. |
 | **OAuth Clients** | Dynamically registered, metadata-document and trusted clients: approve, revoke, delete; scope registry; signing-key rotation. |
 | **Marketplace** | Deploy MCP servers from the catalog or bring your own `{command, args, env}`. |
+| **Tool Calls** | Who called which tool on your servers, how it ended and how long it took. |
 | **Audit Logs** | Who did what, when, and from where. |
 
 Sign in with email and password, or with GitHub / Google once configured. The console is single-tenant by design: whoever signs in is the administrator.
@@ -378,7 +381,7 @@ The console is in English by default; the switcher in the top bar changes it to 
 | OAuth (public) | `GET /.well-known/oauth-authorization-server` · `GET /.well-known/openid-configuration` · `GET /.well-known/jwks.json` · `POST /oauth/register` · `GET /oauth/authorize` · `GET/POST /oauth/authorize/requests/{id}[/decision]` (consent screen) · `POST /oauth/token` · `POST /oauth/revoke` · `POST /oauth/introspect` |
 | Resource servers | `POST /oauth/revoked` (revocation feed) · `POST /oauth/usage` (usage reports) · `POST /oauth/policy` (tool policy feed) · `POST /oauth/tool-report` (tool reports) · `POST /oauth/calls` (tool call reports); a confidential client bound to the server, see [Revocation feed](#revocation-feed), [Tool approvals on the server](#tool-approvals-on-the-server) and [Tool call reports](#tool-call-reports) |
 | Console session | `GET /api/session/status` · `POST /api/session/setup` · `POST /api/session/login` · `POST /api/session/logout` · `GET /api/session/me` · `PUT /api/session/me/{profile,password}` · `GET /api/session/oauth/{github,google}/{start,callback}` |
-| Management (authenticated) | `/api/services*` (incl. `/api/services/{id}/access`, `…/access-rules*`, `…/tools/{tool_id}/scopes`, see [Tool access rules](#tool-access-rules)) · `/api/groups*` · `/api/users` · `/api/client-config` · `/api/oauth/{clients,scopes,tokens,consents,keys,activity,overview,snippets}` · `/api/discovery/*` · `/api/marketplace*` · `/api/managed*` · `/api/byo-mcp*` · `/api/stats/*` · `/api/audit/*` · `/api/system/*` |
+| Management (authenticated) | `/api/services*` (incl. `/api/services/{id}/access`, `…/access-rules*`, `…/tools/{tool_id}/scopes`, see [Tool access rules](#tool-access-rules)) · `/api/groups*` · `/api/users` · `/api/client-config` · `/api/oauth/{clients,scopes,tokens,consents,keys,activity,overview,snippets}` · `/api/discovery/*` · `/api/marketplace*` · `/api/managed*` · `/api/byo-mcp*` · `/api/stats/*` · `/api/tool-calls` · `/api/audit/*` · `/api/system/*` |
 | Operational | `GET /health` · `WS /ws/services` (live service status) |
 
 Scripts that call the management API sign in with `POST /api/session/login` and then send, on every request, the `mcp_session` cookie, the `session_binding` value from the login response as `X-Session-Binding`, and a same-origin `Origin` header on writes.

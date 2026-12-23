@@ -323,6 +323,8 @@ mcp.run(transport="http", middleware=[Middleware(MCPGateScopeGate, pinning=pinni
 - **被拒絕的呼叫會記下原因**:`not_approved`、`denied_by_rule`、`outside_only_rule`、`unscoped_tool_requires_scope`、`missing_scope`。執行失敗的呼叫則記例外的類別名稱。
 - **1.7 之前的 MCP Gate** 沒有這個端點:middleware 只記一次 log,之後每 5 分鐘再試一次。
 
+管理台的**工具呼叫**頁由新到舊列出回報的呼叫:預設是最近 7 天,可依服務、工具、呼叫者(email、client 或 token 標籤)、結果與期間篩選,並匯出最多 10,000 筆的 CSV。每台 server 的頁面都有連結,直接看它自己的呼叫。`GET /api/tool-calls`(需要管理台 session)接受同樣的篩選條件:`service_id`、`tool`、`caller`、`outcome`、`hours`、`page`、`page_size`。
+
 給其他實作參考:`POST /oauth/calls`(form-encoded,驗證方式同 `/oauth/revoked`;metadata 裡是 `tool_call_report_endpoint`)接收 `calls`,一個最多 500 個物件的 JSON 陣列,body 最大 1 MiB:
 
 | 欄位 | 內容 |
@@ -365,6 +367,7 @@ mcp.run(transport="http", middleware=[Middleware(MCPGateScopeGate, pinning=pinni
 | **Tokens · Issue Token** | MCP Gate 簽發過的所有 token——OAuth 授權與 PAT——含撤銷、到期與最後使用資訊。 |
 | **OAuth Clients** | 動態註冊、中繼資料文件與受信任的 client:核准、撤銷、刪除;scope 註冊表;簽章金鑰輪替。 |
 | **Marketplace** | 從 catalog 部署 MCP server,或自帶 `{command, args, env}`。 |
+| **工具呼叫** | 誰在你的 server 上呼叫了哪個工具、結果如何、花了多久。 |
 | **Audit Logs** | 誰、何時、從哪裡、做了什麼。 |
 
 用 email + 密碼登入,設定好之後也可用 GitHub / Google。管理台刻意設計為單租戶:登入的人就是管理員。
@@ -378,7 +381,7 @@ mcp.run(transport="http", middleware=[Middleware(MCPGateScopeGate, pinning=pinni
 | OAuth(公開) | `GET /.well-known/oauth-authorization-server` · `GET /.well-known/openid-configuration` · `GET /.well-known/jwks.json` · `POST /oauth/register` · `GET /oauth/authorize` · `GET/POST /oauth/authorize/requests/{id}[/decision]`(同意頁)· `POST /oauth/token` · `POST /oauth/revoke` · `POST /oauth/introspect` |
 | Resource server | `POST /oauth/revoked`(撤銷清單)· `POST /oauth/usage`(使用回報)· `POST /oauth/policy`(tool policy feed)· `POST /oauth/tool-report`(tool 回報)· `POST /oauth/calls`(tool 呼叫回報);需綁定到該 server 的 confidential client,見[撤銷清單](#撤銷清單)、[Server 上的 tool 核准](#server-上的-tool-核准)與 [Tool 呼叫回報](#tool-呼叫回報) |
 | 管理台 session | `GET /api/session/status` · `POST /api/session/setup` · `POST /api/session/login` · `POST /api/session/logout` · `GET /api/session/me` · `PUT /api/session/me/{profile,password}` · `GET /api/session/oauth/{github,google}/{start,callback}` |
-| 管理 API(需登入) | `/api/services*`(含 `/api/services/{id}/access`、`…/access-rules*`、`…/tools/{tool_id}/scopes`,見 [Tool 存取規則](#tool-存取規則))· `/api/groups*` · `/api/users` · `/api/client-config` · `/api/oauth/{clients,scopes,tokens,consents,keys,activity,overview,snippets}` · `/api/discovery/*` · `/api/marketplace*` · `/api/managed*` · `/api/byo-mcp*` · `/api/stats/*` · `/api/audit/*` · `/api/system/*` |
+| 管理 API(需登入) | `/api/services*`(含 `/api/services/{id}/access`、`…/access-rules*`、`…/tools/{tool_id}/scopes`,見 [Tool 存取規則](#tool-存取規則))· `/api/groups*` · `/api/users` · `/api/client-config` · `/api/oauth/{clients,scopes,tokens,consents,keys,activity,overview,snippets}` · `/api/discovery/*` · `/api/marketplace*` · `/api/managed*` · `/api/byo-mcp*` · `/api/stats/*` · `/api/tool-calls` · `/api/audit/*` · `/api/system/*` |
 | 維運 | `GET /health` · `WS /ws/services`(服務狀態即時推播) |
 
 用腳本呼叫管理 API 時,先 `POST /api/session/login`,之後每個請求都要帶 `mcp_session` cookie、以 `X-Session-Binding` 標頭帶上登入回應裡的 `session_binding` 值,寫入請求還要帶同源的 `Origin` 標頭。

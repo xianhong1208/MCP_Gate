@@ -1087,6 +1087,11 @@ export default function ServiceDetailPage() {
                 )}
               </div>
             )}
+            <div className="mt-3 border-t border-border pt-3">
+              <Button variant="ghost" size="xs" to={`/tool-calls?service_id=${encodeURIComponent(service.id)}`}>
+                {t('services.detail.viewToolCalls')}
+              </Button>
+            </div>
           </Card>
 
           {/* Active tokens for this service */}

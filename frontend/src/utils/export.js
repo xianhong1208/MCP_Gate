@@ -99,6 +99,28 @@ export function exportServicesToCSV(services) {
 }
 
 /**
+ * Export reported tool calls to CSV
+ */
+export function exportToolCallsToCSV(calls) {
+  const columns = [
+    { label: 'Time', accessor: (c) => c.started_at },
+    { label: 'Tool', accessor: (c) => c.tool_name },
+    { label: 'Server', accessor: (c) => c.service_name || '' },
+    { label: 'Audience', accessor: (c) => c.audience },
+    { label: 'Outcome', accessor: (c) => c.outcome },
+    { label: 'Reason', accessor: (c) => c.reason || '' },
+    { label: 'Duration (ms)', accessor: (c) => c.duration_ms ?? '' },
+    { label: 'User', accessor: (c) => c.user_email || '' },
+    { label: 'Client', accessor: (c) => c.client_name || c.client_id || '' },
+    { label: 'Token Kind', accessor: (c) => c.token_kind },
+    { label: 'Token Label', accessor: (c) => c.token_label || '' },
+    { label: 'JTI', accessor: (c) => c.jti },
+  ]
+  const timestamp = new Date().toISOString().split('T')[0]
+  downloadCSV(toCSV(calls, columns), `tool_calls_export_${timestamp}.csv`)
+}
+
+/**
  * Export audit logs to CSV
  */
 export function exportAuditLogsToCSV(logs) {
