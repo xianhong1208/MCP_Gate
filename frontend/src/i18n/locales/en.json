@@ -1895,6 +1895,21 @@
     "emptyHint": "Calls appear here once a server runs MCPGateToolAudit from examples/mcp_gate_hooks.py.",
     "loadFailed": "Failed to load tool calls",
     "exportFailed": "Failed to export tool calls",
-    "exported": "Exported {{n}} tool call(s)"
+    "exported": "Exported {{n}} tool call(s)",
+    "views": {
+      "calls": "Calls",
+      "tools": "By tool"
+    },
+    "stats": {
+      "calls": "Calls",
+      "errorRate": "Error rate",
+      "median": "Median",
+      "p95": "95th percentile",
+      "errors": "{{n}} error(s)",
+      "errorRateNote": "Errors out of the calls that reached the tool",
+      "latencyNote": "Duration of the calls that reached the tool",
+      "note": "Error rate and duration count the calls that reached the tool: OK, error and cancelled. Calls to unknown tools are left out.",
+      "truncated": "Showing the {{shown}} most called of {{total}} tools."
+    }
   }
 }

@@ -325,6 +325,12 @@ mcp.run(transport="http", middleware=[Middleware(MCPGateScopeGate, pinning=pinni
 
 管理台的**工具呼叫**頁由新到舊列出回報的呼叫:預設是最近 7 天,可依服務、工具、呼叫者(email、client 或 token 標籤)、結果與期間篩選,並匯出最多 10,000 筆的 CSV。每台 server 的頁面都有連結,直接看它自己的呼叫。`GET /api/tool-calls`(需要管理台 session)接受同樣的篩選條件:`service_id`、`tool`、`caller`、`outcome`、`hours`、`page`、`page_size`。
 
+**依工具統計**會列出每個工具的呼叫次數、錯誤率,以及耗時的中位數與第 95 百分位。`GET /api/tool-calls/stats` 回傳同樣的數字,最多列出呼叫次數最多的 500 個工具,可用的篩選條件是 `service_id`、`tool`、`caller`、`hours`。
+
+- 錯誤率與耗時只計算實際執行到工具的呼叫:`ok`、`error` 與 `cancelled`。取消的呼叫常常是逾時,所以也算在內。`invalid_arguments` 與 `denied` 各有自己的欄位。
+- `not_found` 不列入,因為那個工具名稱是呼叫端自己寫的。
+- 百分位採 nearest-rank:是某一次真實呼叫的耗時,不是兩次的平均。
+
 給其他實作參考:`POST /oauth/calls`(form-encoded,驗證方式同 `/oauth/revoked`;metadata 裡是 `tool_call_report_endpoint`)接收 `calls`,一個最多 500 個物件的 JSON 陣列,body 最大 1 MiB:
 
 | 欄位 | 內容 |
@@ -367,7 +373,7 @@ mcp.run(transport="http", middleware=[Middleware(MCPGateScopeGate, pinning=pinni
 | **Tokens · Issue Token** | MCP Gate 簽發過的所有 token——OAuth 授權與 PAT——含撤銷、到期與最後使用資訊。 |
 | **OAuth Clients** | 動態註冊、中繼資料文件與受信任的 client:核准、撤銷、刪除;scope 註冊表;簽章金鑰輪替。 |
 | **Marketplace** | 從 catalog 部署 MCP server,或自帶 `{command, args, env}`。 |
-| **工具呼叫** | 誰在你的 server 上呼叫了哪個工具、結果如何、花了多久。 |
+| **工具呼叫** | 誰在你的 server 上呼叫了哪個工具、結果如何、花了多久,以及每個工具的錯誤率與延遲。 |
 | **Audit Logs** | 誰、何時、從哪裡、做了什麼。 |
 
 用 email + 密碼登入,設定好之後也可用 GitHub / Google。管理台刻意設計為單租戶:登入的人就是管理員。

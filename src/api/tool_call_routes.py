@@ -47,6 +47,50 @@ class ToolCallListResponse(BaseModel):
     page_size: int
 
 
+class ToolStats(BaseModel):
+    service_id: Optional[str]
+    service_name: Optional[str]
+    audience: Optional[str]       # only for a deleted server
+    tool_name: str
+    calls: int                    # every outcome below
+    ok: int
+    error: int
+    invalid_arguments: int
+    cancelled: int
+    denied: int
+    error_rate: Optional[float]   # error / (ok + error + cancelled), the calls that reached the tool; None without any
+    p50_ms: Optional[int]
+    p95_ms: Optional[int]
+
+
+class ToolStatsResponse(BaseModel):
+    tools: List[ToolStats]
+    total_count: int
+
+
+MAX_TOOLS = 500
+
+
+@router.get("/api/tool-calls/stats", response_model=ToolStatsResponse)
+def tool_call_stats(
+    service_id: Optional[UUID] = Query(None),
+    tool: Optional[str] = Query(None, description="part of the tool name"),
+    caller: Optional[str] = Query(None, description="part of the user's email or name, the client or the token label"),
+    hours: Optional[int] = Query(None, ge=1, le=87600, description="only calls started in the last N hours"),
+    db: Session = Depends(get_db), _: AdminUser = Depends(get_current_user),
+):
+    """Error rate and latency per tool, the 500 most called first. Calls to unknown tools are not counted."""
+    since = local_now() - timedelta(hours=hours) if hours else None
+    rows, total = ToolCallAdapter.stats_by_tool(db, service_id=service_id, tool=tool, caller=caller, since=since,
+                                                limit=MAX_TOOLS)
+    tools = []
+    for r in rows:
+        ran = r["ok"] + r["error"] + r["cancelled"]
+        r["service_id"] = str(r["service_id"]) if r["service_id"] else None
+        tools.append(ToolStats(**r, error_rate=r["error"] / ran if ran else None))
+    return ToolStatsResponse(tools=tools, total_count=total)
+
+
 @router.get("/api/tool-calls", response_model=ToolCallListResponse)
 def list_tool_calls(
     service_id: Optional[UUID] = Query(None),
