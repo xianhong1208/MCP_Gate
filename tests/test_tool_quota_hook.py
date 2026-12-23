@@ -183,6 +183,7 @@ class FakeGate:
     def __init__(self, quotas):
         self.quotas, self.calls, self.down, self.features = quotas, {}, False, set()
         self.refuse_reports = self.unknown_tokens = False
+        self.day_start = int(time.time()) - 3600  # fixed, as midnight is: another start means a new day
 
     def verifier(self, hooks):
         return hooks.MCPGateVerifier(
@@ -208,9 +209,8 @@ class FakeGate:
         body = {"format": 1, "hash_version": 1, "audience": AUDIENCE, "tools": {}, "etag": "e"}
         if self.quotas is not None:
             body.update(quotas_version=1, quotas=self.quotas)
-        start = time.time() - 3600
         return httpx.Response(200, json={**body, "quota_usage": {
-            "day_start": start - start % 1, "day_end": start + DAY, "used": {"q": used}}})
+            "day_start": self.day_start, "day_end": self.day_start + DAY, "used": {"q": used}}})
 
 
 @pytest.fixture
