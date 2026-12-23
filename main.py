@@ -141,9 +141,9 @@ def create_app() -> FastAPI:
         whitelist=rl.whitelist, path_limits=rl.path_limits, trusted_proxies=sec.trusted_proxies,
     ))
     app.add_middleware(RequestLoggingMiddleware, exclude_paths=["/health", "/docs", "/redoc", "/openapi.json"])
+    app.add_middleware(telemetry.HTTPMetricsMiddleware)  # outside the rate limiter, so its 429s are measured too
     # Outside the rate limiter, so 429s from the rate limiter and CORS preflight answers get the headers too
     app.add_middleware(SecurityHeadersMiddleware)
-    app.add_middleware(telemetry.HTTPMetricsMiddleware)  # outside even that: it times the whole request
 
     register_exception_handlers(app)
 
