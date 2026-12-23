@@ -121,3 +121,34 @@ async def test_every_call_reaches_mcp_gate(gate, audited):
         ("add", "denied", "not_approved"), ("add", "ok", None), ("add", "invalid_arguments", None),
         ("fail", "error", "KeyError"), ("scoped", "denied", "missing_scope"),
         ("denied", "denied", "denied_by_rule"), ("no_such_tool", "not_found", None))]
+
+
+async def test_a_quota_set_in_the_console_is_enforced(gate, audited):
+    """#43: the quota reaches the server, the call over it is refused and recorded, and MCP Gate counts the others."""
+    from fastmcp import Client
+    from fastmcp.client.auth import BearerAuth
+    from fastmcp.exceptions import ToolError
+
+    service_id, pinning = audited["service"]["id"], audited["pinning"]
+    pat = _mint_pat(gate, service_id)
+    async with Client(audited["url"], auth=BearerAuth(pat)) as client:
+        await client.list_tools()
+        listed = await _wait_for(lambda: _tools_when(gate, service_id, pending=4))
+        with _console(gate) as c:
+            assert c.post(f"/api/services/{service_id}/tools/approve-all",
+                          json={"hashes": [t["hash"] for t in listed["tools"]]}).status_code == 200
+            r = c.post(f"/api/services/{service_id}/quotas",
+                       json={"subject": {"kind": "everyone"}, "tools": ["add"], "per_day": 2})
+            assert r.status_code == 201, r.text
+        await _wait_for(lambda: (pinning._policy or {}).get("quotas") and pinning._policy["approved"])
+        for _ in range(2):
+            assert (await client.call_tool("add", {"a": 1, "b": 2})).data == 3
+        # refused now, and still once MCP Gate's own count has taken over from the server's
+        for taken_over in (False, True):
+            if taken_over:
+                await _wait_for(lambda: pinning.quotas._used and not pinning.quotas._open)
+            with pytest.raises(ToolError, match="2 calls per day"):
+                await client.call_tool("add", {"a": 1, "b": 2})
+    stored = await _wait_for(lambda: len(_stored()) == 4 and _stored())
+    assert [row[1:3] for row in stored] == [("ok", None)] * 2 + [("denied", "quota_exceeded")] * 2
+    assert [list(callers.values()) for callers in pinning.quotas._used.values()] == [[2]]
