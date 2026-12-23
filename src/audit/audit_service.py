@@ -65,6 +65,7 @@ class AuditAction(str, Enum):
     TOOL_QUOTA_CREATE = "tool_quota_create"
     TOOL_QUOTA_UPDATE = "tool_quota_update"
     TOOL_QUOTA_DELETE = "tool_quota_delete"
+    ALERT_RULE_UPDATE = "alert_rule_update"
     SERVICE_UNSCOPED_TOOLS_SET = "service_unscoped_tools_set"
     GROUP_CREATE = "group_create"
     GROUP_UPDATE = "group_update"

@@ -894,6 +894,40 @@ class ToolCall(Base):
     received_at = Column(DateTime, default=local_now, nullable=False)
 
 
+# ==================== Alerts ====================
+
+class Alert(Base):
+    """Something a rule found wrong (#45, src/alerts/rules.py), from when it was first seen until it was gone. While it
+    is open the same thing (rule and key) does not get a second alert."""
+    __tablename__ = "alerts"
+
+    id = Column(Uuid, primary_key=True, default=uuid.uuid4)
+    rule = Column(String(32), nullable=False)
+    key = Column(Text, nullable=False)
+    details = Column(Text, nullable=False, default="{}")  # JSON: names and numbers, as last seen
+    opened_at = Column(DateTime, nullable=False, index=True)
+    last_seen_at = Column(DateTime, nullable=False)
+    closed_at = Column(DateTime, nullable=True, index=True)
+
+    def to_dict(self) -> dict:
+        return {"id": str(self.id), "rule": self.rule, "details": json.loads(self.details),
+                "opened_at": format_datetime(self.opened_at), "closed_at": format_datetime(self.closed_at)}
+
+
+class AlertRule(Base):
+    """What an admin changed on a built-in alert rule; a rule without a row has its defaults."""
+    __tablename__ = "alert_rules"
+
+    rule = Column(String(32), primary_key=True)
+    enabled = Column(Boolean, nullable=False)
+    settings = Column(Text, nullable=False, default="{}")  # JSON: {name: whole number}
+    updated_at = Column(DateTime, default=local_now, nullable=False)
+    updated_by = Column(String(256), nullable=True)
+
+    def settings_dict(self) -> dict:
+        return json.loads(self.settings)
+
+
 # ==================== Audit ====================
 
 class AuditLog(Base):
