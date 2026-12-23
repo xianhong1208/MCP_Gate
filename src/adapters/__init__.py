@@ -27,6 +27,7 @@ from src.adapters.oauth_adapter import (
     OAuthScopeAdapter,
     OAuthTokenAdapter,
     TokenUsageAdapter,
+    ToolCallAdapter,
 )
 from src.adapters.service_adapter import (
     ServiceAdapter, describe_server, fallback_service_description, fallback_service_name, sanitize_server_name,
@@ -41,6 +42,7 @@ __all__ = [
     "BYODefinitionAdapter",
     "ManagedMcpProcessAdapter",
     "TokenUsageAdapter",
+    "ToolCallAdapter",
     "AuditLogAdapter",
     "OAuthKeyAdapter",
     "OAuthClientAdapter",

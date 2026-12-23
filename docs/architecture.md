@@ -75,6 +75,7 @@ Confidential clients exchange `client_id` + secret for an access token whose `su
 | Health check of every active service (self-minted token when the service requires auth) | every 30 s |
 | Delete expired authorization requests, codes and tokens | every 6 h |
 | Delete token events older than 30 days | daily 03:00 |
+| Delete reported tool calls older than 90 days | daily 03:30 |
 | Delete audit logs older than 90 days | daily 04:00 |
 
 Health changes are broadcast to the console over `WS /ws/services`.

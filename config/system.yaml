@@ -31,6 +31,7 @@ scheduler:
   oauth_cleanup_hours: 6              # purge expired OAuth codes / requests / tokens and console sessions
   usage_retention_days: 30            # token events behind the dashboard statistics
   audit_retention_days: ${AUDIT_RETENTION_DAYS:-90}
+  tool_call_retention_days: ${TOOL_CALL_RETENTION_DAYS:-90}   # tool calls reported by servers
   health_check_enabled: true
   health_check_seconds: ${HEALTH_CHECK_SECONDS:-30}
   health_check_concurrency: 8         # services checked at the same time

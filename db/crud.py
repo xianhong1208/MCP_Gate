@@ -8,6 +8,8 @@ from datetime import datetime, timedelta
 from typing import List, Optional
 
 from sqlalchemy import func, or_
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
 
@@ -15,7 +17,7 @@ from db.models import (
     TOOL_BASELINE_ACTOR, TOOL_SOURCE_SCAN, TOOL_STATE_APPROVED, TOOL_STATE_PENDING, AdminSession, AdminUser, AuditLog,
     ManagedMcpProcess, MCPTool, MCPToolVersion, OAuthAuthorizationCode, OAuthAuthorizationRequest, OAuthClient,
     OAuthConsent, OAuthScope, OAuthSigningKey, OAuthToken, Service, ServiceScope, TokenUsage, ToolAccessRule,
-    ToolScope, UserGroup, UserGroupMember, UserMcpDefinition, local_now, utc_now,
+    ToolCall, ToolScope, UserGroup, UserGroupMember, UserMcpDefinition, local_now, utc_now,
 )
 from src.tool_pinning.hashing import canonical_json, tool_hash
 from src.utils.field_limits import clip, column_limit
@@ -589,6 +591,30 @@ class UserGroupCRUD:
 
 
 # ==================== Token events / statistics ====================
+
+class ToolCallCRUD:
+
+    @staticmethod
+    def record_many(db: Session, audience: str, rows: List[dict]) -> int:
+        """Store the calls whose call_id this audience has not reported yet, in one transaction; returns how many
+        were new. ON CONFLICT covers the same batch arriving twice at once."""
+        if not rows:
+            return 0
+        known = {call_id for (call_id,) in db.query(ToolCall.call_id).filter(
+            ToolCall.audience == audience, ToolCall.call_id.in_([r["call_id"] for r in rows]))}
+        new = [r for r in rows if r["call_id"] not in known]
+        if new:
+            insert = pg_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
+            db.execute(insert(ToolCall).on_conflict_do_nothing(index_elements=["audience", "call_id"]), new)
+            db.commit()
+        return len(new)
+
+    @staticmethod
+    def delete_older_than(db: Session, cutoff: datetime) -> int:
+        deleted = db.query(ToolCall).filter(ToolCall.started_at < cutoff).delete(synchronize_session=False)
+        db.commit()
+        return deleted
+
 
 class TokenUsageCRUD:
     """Token event stream. Statistics are bucketed in Python so SQLite and PostgreSQL behave identically."""
@@ -1423,6 +1449,11 @@ class OAuthTokenCRUD:
         token.last_used_ip = ip
         token.use_count = (token.use_count or 0) + 1
         db.commit()
+
+    @staticmethod
+    def list_by_jtis(db: Session, jtis) -> List[OAuthToken]:
+        return (db.query(OAuthToken).options(joinedload(OAuthToken.client))
+                .filter(OAuthToken.jti.in_(list(jtis))).all())
 
     @staticmethod
     def delete_expired(db: Session, grace: timedelta = timedelta(days=7)) -> int:

@@ -11,6 +11,7 @@ from db.crud import (
     OAuthSigningKeyCRUD,
     OAuthTokenCRUD,
     TokenUsageCRUD,
+    ToolCallCRUD,
 )
 from src.adapters.exceptions import NotFoundError
 from src.utils import public_cache
@@ -141,6 +142,10 @@ class OAuthConsentAdapter(OAuthConsentCRUD):
 
 class TokenUsageAdapter(TokenUsageCRUD):
     """Token events / statistics."""
+
+
+class ToolCallAdapter(ToolCallCRUD):
+    """Tool calls reported by servers (#41)."""
 
 
 class AuditLogAdapter(AuditLogCRUD):

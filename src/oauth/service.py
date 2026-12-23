@@ -1389,5 +1389,6 @@ def build_metadata(db: Session) -> dict:
         "usage_report_endpoint": f"{base}/oauth/usage",
         "tool_policy_endpoint": f"{base}/oauth/policy",
         "tool_report_endpoint": f"{base}/oauth/tool-report",
+        "tool_call_report_endpoint": f"{base}/oauth/calls",
         "service_documentation": f"{base}/docs",
     }

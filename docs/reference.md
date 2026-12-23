@@ -306,6 +306,26 @@ Who may call which tool of a server is decided in this order, first match wins:
 | FastMCP 4.1.5 `BearerAuth` | personal access token | One 403. The call raises `MCPError` with the reason text ("A personal access token cannot gain scopes: issue a new one …"). |
 | VS Code, Codex, Cursor | | Not tested: not installed on the test machine. Reports from February 2026 say Cursor does not step up. Their users get the reason text, or can be given the scope by default (a default scope is granted at first sign-in). |
 
+### Tool call reports
+
+Servers verify tokens offline, so MCP Gate only knows about a tool call when the server reports it. `POST /oauth/calls` (form-encoded, authenticated like `/oauth/revoked`; `tool_call_report_endpoint` in the metadata) takes `calls`, a JSON array of at most 500 objects, body up to 1 MiB:
+
+| Field | Content |
+|---|---|
+| `call_id` | 8 to 64 letters, digits, `-` or `_`, made by the server. A `call_id` sent before is not stored again, so a report whose answer was lost can be sent again. |
+| `jti` | The id of the token the call was made with. MCP Gate looks up the client and the user from it. |
+| `tool` | The tool name as requested. A name over 128 characters is shortened. |
+| `outcome` | `ok`, `error`, `invalid_arguments`, `not_found`, `cancelled` or `denied`. |
+| `reason` | Optional: a code or an exception class name (`needs_scope`, `ValueError`), up to 64 characters. Do not send error messages: they can quote user data. |
+| `started_at` | Unix time. A time in the future is stored as the time of the report. |
+| `duration_ms` | Optional. |
+
+An optional form field `dropped` says how many calls the server had to discard since its last report; it is written to the audit log.
+
+The answer is `{"accepted", "duplicates", "unknown"}`. `unknown` lists the `call_id`s whose token was not issued for this server or is no longer recorded (token records are deleted 7 days after they expire); those calls are not stored. A malformed entry refuses the whole report with 400 and stores nothing.
+
+Calls are kept for 90 days (`TOOL_CALL_RETENTION_DAYS`). The log is what the server reported: a compromised server can leave out or invent calls made with its own tokens, but cannot write calls for another server.
+
 ### Connecting MCP clients
 
 Each server's page has a **Connect a client** panel (also reached from the plug icon on the services list, and **Connect clients** there for every server at once) with ready-made configuration for **Claude Code, Cursor, VS Code and Codex**: one tab per client, the commands where the client has them, the file it reads (copy or download), and the steps. The server URL in every snippet is the server's **audience**: a client sends the URL it connects to as the RFC 8707 `resource`, and MCP Gate only accepts a registered audience, so any other address for the same server fails with `invalid_target`. An audience that is not an `http(s)` URL falls back to the server's own address.
@@ -341,7 +361,7 @@ The console is in English by default; the switcher in the top bar changes it to 
 | Group | Endpoints |
 |---|---|
 | OAuth (public) | `GET /.well-known/oauth-authorization-server` · `GET /.well-known/openid-configuration` · `GET /.well-known/jwks.json` · `POST /oauth/register` · `GET /oauth/authorize` · `GET/POST /oauth/authorize/requests/{id}[/decision]` (consent screen) · `POST /oauth/token` · `POST /oauth/revoke` · `POST /oauth/introspect` |
-| Resource servers | `POST /oauth/revoked` (revocation feed) · `POST /oauth/usage` (usage reports) · `POST /oauth/policy` (tool policy feed) · `POST /oauth/tool-report` (tool reports); a confidential client bound to the server, see [Revocation feed](#revocation-feed) and [Tool approvals on the server](#tool-approvals-on-the-server) |
+| Resource servers | `POST /oauth/revoked` (revocation feed) · `POST /oauth/usage` (usage reports) · `POST /oauth/policy` (tool policy feed) · `POST /oauth/tool-report` (tool reports) · `POST /oauth/calls` (tool call reports); a confidential client bound to the server, see [Revocation feed](#revocation-feed), [Tool approvals on the server](#tool-approvals-on-the-server) and [Tool call reports](#tool-call-reports) |
 | Console session | `GET /api/session/status` · `POST /api/session/setup` · `POST /api/session/login` · `POST /api/session/logout` · `GET /api/session/me` · `PUT /api/session/me/{profile,password}` · `GET /api/session/oauth/{github,google}/{start,callback}` |
 | Management (authenticated) | `/api/services*` (incl. `/api/services/{id}/access`, `…/access-rules*`, `…/tools/{tool_id}/scopes`, see [Tool access rules](#tool-access-rules)) · `/api/groups*` · `/api/users` · `/api/client-config` · `/api/oauth/{clients,scopes,tokens,consents,keys,activity,overview,snippets}` · `/api/discovery/*` · `/api/marketplace*` · `/api/managed*` · `/api/byo-mcp*` · `/api/stats/*` · `/api/audit/*` · `/api/system/*` |
 | Operational | `GET /health` · `WS /ws/services` (live service status) |
