@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 import pytest
 
 from db.models import AdminUser, ToolCall, UserGroup, UserGroupMember, local_now
+from tests.conftest import OWNER_EMAIL
 from tests.test_offline_hooks import _issue_pat, _resource_server
 from tests.test_tool_access import tools  # noqa: F401  (fixture)
 
@@ -132,6 +133,34 @@ def test_the_cap_counts_a_group_once_per_member(owner_client, service, db_sessio
     for quota, subject in ((first, {"kind": "group", "id": group}), (full, EVERYONE)):
         r = owner_client.put(_url(service, quota), json={"subject": subject, "tools": ["*"], "per_day": 9})
         assert r.status_code == 200, r.text
+
+
+def test_todays_use_names_the_callers_that_used_most(owner_client, service, rs, db_session, owner_id, pat):
+    everyone = _add(owner_client, service, per_day=10)
+    token = _add(owner_client, service, {"kind": "pat", "id": pat["jti"]}, per_day=10)
+    _add(owner_client, service, per_minute=10)
+    audience = _feed(owner_client, rs)["audience"]
+    _calls(db_session, audience, 9, sub=owner_id, jti=pat["jti"])
+    _calls(db_session, audience, 8, sub=rs["client_id"], client_id=rs["client_id"])
+    for n in range(1, 6):
+        _calls(db_session, audience, n, sub=f"gone-{n}")
+    quotas = {q["id"]: q["usage_today"] for q in owner_client.get(_url(service)).json()["quotas"]}
+    assert quotas.pop(everyone["id"]) == {"callers": 7, "top": [
+        {"id": owner_id, "label": OWNER_EMAIL, "calls": 9},
+        {"id": rs["client_id"], "label": "Resource server", "calls": 8},
+        {"id": "gone-5", "label": None, "calls": 5}, {"id": "gone-4", "label": None, "calls": 4},
+        {"id": "gone-3", "label": None, "calls": 3}]}
+    assert quotas.pop(token["id"]) == {"callers": 1, "top": [{"id": pat["jti"], "label": "test", "calls": 9}]}
+    assert list(quotas.values()) == [None]
+
+
+def test_the_console_knows_whether_quotas_are_enforced(owner_client, service, rs):
+    def enforced():
+        return owner_client.get(f"/api/oauth/services/{service['id']}/policy-feed").json()["quotas_enforced"]
+    assert enforced() is None
+    for features, expected in (("rules1", False), ("rules1 quotas1", True)):
+        _feed(owner_client, rs, features)
+        assert enforced() is expected
 
 
 # ---- the feed ---------------------------------------------------------------------------------------------------

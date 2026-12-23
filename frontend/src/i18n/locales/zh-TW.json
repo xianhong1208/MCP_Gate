@@ -1196,7 +1196,10 @@
       "group_delete": "刪除群組",
       "group_member_add": "新增群組成員",
       "group_member_remove": "移除群組成員",
-      "tool_calls_dropped": "Server 丟棄的工具呼叫"
+      "tool_calls_dropped": "Server 丟棄的工具呼叫",
+      "tool_quota_create": "新增配額",
+      "tool_quota_update": "修改配額",
+      "tool_quota_delete": "刪除配額"
     },
     "detail": {
       "title": "稽核日誌詳情",
@@ -1363,7 +1366,16 @@
       "invalid_name": "群組名稱須為 1 到 {{max}} 個字元。",
       "member_not_found": "這個帳號不在群組裡。",
       "name_taken": "已經有同名的群組。",
-      "not_found": "這個群組已經不存在。"
+      "not_found": "這個群組已經不存在。",
+      "in_use_by_quotas": "有 {{quotas}} 個配額用到這個群組。請先刪除或修改那些配額：刪掉群組會讓它們的限制失效。"
+    },
+    "quotas": {
+      "not_found": "這個配額已經不存在。",
+      "invalid_subject_kind": "不認得的對象類型。",
+      "everyone_has_no_id": "「每個呼叫者」的配額不能指定對象。",
+      "no_limit": "請設定每天、每分鐘或兩者的次數。",
+      "invalid_limit": "次數須為 1 到 {{max}}。要完全擋掉某個 tool，請用拒絕規則。",
+      "limit": "這台 server 收到的配額會超過 {{max}} 個。"
     }
   },
   "components": {
@@ -1862,7 +1874,8 @@
       "denied_by_rule": "被規則拒絕",
       "outside_only_rule": "不在限定的工具內",
       "unscoped_tool_requires_scope": "工具沒有分組",
-      "missing_scope": "token 缺少 scope"
+      "missing_scope": "token 缺少 scope",
+      "quota_exceeded": "超過配額"
     },
     "empty": "沒有工具呼叫",
     "emptyFiltered": "沒有符合篩選條件的呼叫,可以試試更長的期間。",
@@ -1884,6 +1897,48 @@
       "latencyNote": "實際執行到工具的呼叫耗時",
       "note": "錯誤率與耗時只計算實際執行到工具的呼叫:成功、錯誤與已取消。呼叫不存在的工具不列入。",
       "truncated": "只顯示 {{total}} 個工具中呼叫次數最多的 {{shown}} 個。"
+    }
+  },
+  "quotas": {
+    "title": "配額",
+    "subtitle": "限制 token 每天與每分鐘能呼叫這台 server 的 tools 幾次。",
+    "add": "新增配額",
+    "addTitle": "新增配額",
+    "editTitle": "編輯配額",
+    "dialogSubtitle": "在 server 下一次輪詢時生效，今天已經呼叫的次數也會計入。",
+    "everyone": "每個呼叫者",
+    "subjectHelp": {
+      "everyone": "每個呼叫者各有完整額度。",
+      "pat": "這台 server 的某一個 Personal Access Token。",
+      "client": "這個 client 的所有使用者共用額度。",
+      "user": "這個帳號的所有 token 合計。",
+      "group": "每位成員各有完整額度。"
+    },
+    "perDayLabel": "每天次數",
+    "perDayHelp": "以 MCP Gate 主機的午夜為界重新計算。",
+    "perMinuteLabel": "每分鐘次數",
+    "perMinuteHelp": "server 的每個程序各自計算。",
+    "noLimit": "不限制",
+    "toolsHelp": "額度是所選 tools 合計的次數。",
+    "notePlaceholder": "為什麼要有這個配額",
+    "perDay": "每天 {{n}} 次",
+    "perMinute": "每分鐘 {{n}} 次",
+    "unused": "今天還沒有使用",
+    "moreCallers": "今天還有另外 {{n}} 個呼叫者",
+    "empty": "沒有配額",
+    "emptyHint": "沒有配額時，不限制呼叫次數。",
+    "footnote": "所有符合的配額都還有額度，呼叫才會放行。被拒絕的呼叫不計入。今天的用量來自 server 回報的呼叫。",
+    "notEnforcedTitle": "未執行：server 用的是舊版 middleware",
+    "notEnforcedBody": "它的 mcp_gate_hooks.py 早於 1.7。換成 1.7 版後，配額才會生效。",
+    "saved": "配額已儲存",
+    "deleted": "配額已刪除",
+    "deleteTarget": "{{subject}}的配額",
+    "errors": {
+      "subject": "請選擇配額的對象。",
+      "noTools": "至少選一個 tool。",
+      "perDay": "請輸入 1 到 1,000,000,000 的整數。",
+      "perMinute": "請輸入 1 到 1,000,000,000 的整數。",
+      "noLimit": "請設定每天、每分鐘或兩者的次數。"
     }
   }
 }

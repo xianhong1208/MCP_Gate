@@ -289,7 +289,8 @@ MCP Gate 自己的測試會拿 `examples/mcp_gate_hooks.py` 跑這兩份向量�
 - **多個配額。** 所有符合的配額都還有額度,呼叫才會放行。額度至少為 1;要完全擋掉某個 tool,請用 deny 規則。
 - **計入的呼叫。** server 放行的每次呼叫都算,執行失敗的也算。被拒絕的呼叫、呼叫不存在的 tool 不算。
 - **一天**以 MCP Gate 主機的日曆日為準。用量來自 [Tool 呼叫回報](#tool-呼叫回報),所以 server 有回報呼叫時,它的多個程序才會共用每日額度。
-- **API**(需要管理台 session,會寫入稽核):`GET/POST /api/services/{id}/quotas` 與 `PUT/DELETE /api/services/{id}/quotas/{quota_id}`,內容為 `{"subject": {"kind", "id"}, "tools": [...], "per_minute", "per_day", "note"}`。一台 server 最多收到 2,000 個配額,群組的配額依成員數計算。還有配額的群組不能刪除。
+- **API**(需要管理台 session,會寫入稽核):`GET/POST /api/services/{id}/quotas` 與 `PUT/DELETE /api/services/{id}/quotas/{quota_id}`,內容為 `{"subject": {"kind", "id"}, "tools": [...], "per_minute", "per_day", "note"}`。一台 server 最多收到 2,000 個配額,群組的配額依成員數計算。還有配額的群組不能刪除。`GET` 的回應中,有每日額度的配額會附上 `usage_today`:呼叫者人數 `callers`,以及用量最多的五個 `top`。
+- **管理台。** server 的**存取控制**分頁有**配額**卡片,會顯示每日額度今天的用量。server 的 middleware 早於 1.7 時會提出警告;`GET /api/oauth/services/{id}/policy-feed` 的 `quotas_enforced` 也會說明是否執行。
 - **Feed。** `features` 帶有 `quotas1` 時,`POST /oauth/policy` 會多回傳 `quotas_version`(1)與 `quotas`,其中群組已展開為成員。`quota_usage` 包含 `day_start`、`day_end`(unix 時間)與 `used`:`{配額 id: {呼叫者: 次數}}`,只列每日額度。呼叫者是 `jti`、`client_id` 或 `sub`。用量不計入 `etag`,回應為 `unchanged` 時也會附上。
 
 **在 server 上。** 計數與拒絕由 `MCPGateToolPinning` 負責,不需要額外設定。請同時使用 `MCPGateToolAudit`。
