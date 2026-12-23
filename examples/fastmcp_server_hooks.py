@@ -12,11 +12,13 @@ configured (MCP_GATE_CLIENT_ID / MCP_GATE_CLIENT_SECRET):
 - The same middleware applies the server's tool access rules to each token: a tool denied to the caller (or
   outside its "only these tools" rule) is hidden; a tool that needs a scope the token lacks is listed, and calling
   it fails with an error naming the scope. Rules set in the console reach the server within one poll.
+- MCPGateToolAudit reports every tool call (tool, caller, outcome, duration; never arguments or results) in the
+  background. Set MCP_GATE_CALLS_SPOOL to a file path to keep unsent calls across a restart.
 - MCPGateScopeGate turns that refusal into a real HTTP 403 `insufficient_scope` challenge (step-up), so a client
   that supports it asks the user for the scope and retries; the error text names the scope either way.
 
     pip install fastmcp httpx          # or: uv add fastmcp httpx
-    cp examples/mcp_gate_hooks.py .    # MCPGateVerifier, MCPGateToolPinning and MCPGateScopeGate: one file
+    cp examples/mcp_gate_hooks.py .    # the four MCPGate* classes: one file
     MCP_GATE_URL=http://localhost:4568 python server.py
 
 Before starting it, register the server in the MCP Gate console (Services -> Register Service: host
@@ -33,7 +35,7 @@ from fastmcp.server.auth.providers.jwt import JWTVerifier
 from fastmcp.server.dependencies import get_access_token
 from starlette.middleware import Middleware
 
-from mcp_gate_hooks import MCPGateScopeGate, MCPGateToolPinning, MCPGateVerifier
+from mcp_gate_hooks import MCPGateScopeGate, MCPGateToolAudit, MCPGateToolPinning, MCPGateVerifier
 
 MCP_GATE = os.environ.get("MCP_GATE_URL", "http://localhost:4568").rstrip("/")  # MCP Gate's OAUTH_ISSUER
 HOST = os.environ.get("MCP_HOST", "127.0.0.1")
@@ -66,7 +68,8 @@ if os.environ.get("MCP_GATE_CLIENT_ID"):
         poll_interval=15,   # seconds between tool-policy polls
         fail_open=False,    # True: list every tool until the first list arrives (default: hide them all)
     )
-    middleware.append(pinning)
+    audit = MCPGateToolAudit(verifier, spool_file=os.environ.get("MCP_GATE_CALLS_SPOOL") or None)
+    middleware += [audit, pinning]  # the audit first: it also records the calls the pinning middleware refuses
 else:
     # Offline verification only: a revoked token keeps working until it expires, and every tool is listed.
     verifier = JWTVerifier(**verifier_settings)
@@ -108,6 +111,7 @@ if __name__ == "__main__":
         MCPGateScopeGate,
         pinning=pinning,
         server=mcp,
+        audit=audit,
         challenge_includes_token_scopes=False,  # True: also name the token's scopes, for clients that do not union
     )] if pinning else []
     mcp.run(transport="http", host=HOST, port=PORT, middleware=http_middleware)

@@ -252,7 +252,7 @@ MCP Gate 自己的測試會拿 `examples/mcp_gate_hooks.py` 跑這兩份向量�
 | 請求帶的是 MCP Gate 的 probe token(`mcp_gate_probe`) | 列出所有 tool,不論是否核准、不論規則;所有呼叫都拒絕 |
 | 要立刻撤銷 | 用撤銷清單(撤銷 token 或授權):規則是長期的 policy,不是緊急切斷 |
 
-**接上一台 server。** 把它註冊為服務,註冊一個綁定它為 resource server 的機密 `client_credentials` client(撤銷清單、policy feed 與 tool 回報都用這個 client),再照 README 的完整範例加上 `MCPGateVerifier`、`MCPGateToolPinning` 與 `MCPGateScopeGate`。自帶一份 hooks 檔的 server 用它自己的設定開啟,請見該 server 的設定文件。
+**接上一台 server。** 把它註冊為服務,註冊一個綁定它為 resource server 的機密 `client_credentials` client(撤銷清單、policy feed 與 tool 回報都用這個 client),再照 README 的完整範例加上 `MCPGateVerifier`、`MCPGateToolAudit`、`MCPGateToolPinning` 與 `MCPGateScopeGate`。自帶一份 hooks 檔的 server 用它自己的設定開啟,請見該 server 的設定文件。
 
 ### Tool 存取規則
 
@@ -308,7 +308,22 @@ MCP Gate 自己的測試會拿 `examples/mcp_gate_hooks.py` 跑這兩份向量�
 
 ### Tool 呼叫回報
 
-server 是離線驗證 token,所以要由 server 回報,MCP Gate 才知道有哪些 tool 呼叫。`POST /oauth/calls`(form-encoded,驗證方式同 `/oauth/revoked`;metadata 裡是 `tool_call_report_endpoint`)接收 `calls`,一個最多 500 個物件的 JSON 陣列,body 最大 1 MiB:
+server 是離線驗證 token,所以要由 server 回報,MCP Gate 才知道有哪些 tool 呼叫。[`examples/mcp_gate_hooks.py`](../examples/mcp_gate_hooks.py) 裡的 `MCPGateToolAudit` 就是負責回報的 FastMCP middleware:
+
+```python
+audit = MCPGateToolAudit(verifier, spool_file="mcp_gate_calls.jsonl")   # spool_file 可省略
+mcp = FastMCP(name="demo", auth=auth, middleware=[audit, pinning])      # audit 放第一個
+mcp.run(transport="http", middleware=[Middleware(MCPGateScopeGate, pinning=pinning, server=mcp, audit=audit)])
+```
+
+- **順序很重要。** 放在第一個,才看得到被 `MCPGateToolPinning` 拒絕的呼叫。`MCPGateScopeGate` 在所有 middleware 之前就回應,所以要傳 `audit=audit` 才會記下它的 challenge。
+- **在背景送出。** 每 `flush_interval` 秒(預設 10)送一次,tool 呼叫不必等 MCP Gate。
+- **MCP Gate 連不上時**,最多 `queue_size` 筆(預設 10,000)在記憶體裡等候。超過就丟棄最舊的,並告訴 MCP Gate 丟了幾筆。
+- **重新啟動。** 行程結束時,還在記憶體裡的呼叫會遺失,除非 server 在關閉時呼叫 `await audit.close()`。設定 `spool_file` 後會同時存在檔案裡(權限 600,內容是 tool 名稱與 token id,不含 token),重啟後補送。每個 server 行程要用自己的檔案。
+- **被拒絕的呼叫會記下原因**:`not_approved`、`denied_by_rule`、`outside_only_rule`、`unscoped_tool_requires_scope`、`missing_scope`。執行失敗的呼叫則記例外的類別名稱。
+- **1.7 之前的 MCP Gate** 沒有這個端點:middleware 只記一次 log,之後每 5 分鐘再試一次。
+
+給其他實作參考:`POST /oauth/calls`(form-encoded,驗證方式同 `/oauth/revoked`;metadata 裡是 `tool_call_report_endpoint`)接收 `calls`,一個最多 500 個物件的 JSON 陣列,body 最大 1 MiB:
 
 | 欄位 | 內容 |
 |---|---|
@@ -316,7 +331,7 @@ server 是離線驗證 token,所以要由 server 回報,MCP Gate 才知道有哪
 | `jti` | 這次呼叫所用 token 的 id。MCP Gate 由它查出 client 與使用者。 |
 | `tool` | 呼叫端要求的 tool 名稱,超過 128 個字元會截短。 |
 | `outcome` | `ok`、`error`、`invalid_arguments`、`not_found`、`cancelled` 或 `denied`。 |
-| `reason` | 選填:代碼或例外類別名稱(`needs_scope`、`ValueError`),最多 64 個字元。不要送錯誤訊息,裡面可能有使用者資料。 |
+| `reason` | 選填:代碼或例外類別名稱(`missing_scope`、`ValueError`),最多 64 個字元。不要送錯誤訊息,裡面可能有使用者資料。 |
 | `started_at` | Unix 時間。未來的時間會存成收到回報的時間。 |
 | `duration_ms` | 選填。 |
 
