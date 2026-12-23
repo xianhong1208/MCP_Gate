@@ -9,7 +9,8 @@
     "marketplace": "Marketplace",
     "audit": "Audit Logs",
     "bundles": "Bundles",
-    "groups": "Groups"
+    "groups": "Groups",
+    "toolCalls": "Tool Calls"
   },
   "layout": {
     "appName": "MCP Gate",
@@ -679,7 +680,8 @@
         "server": "Server",
         "hooks": "Server + revocation feed",
         "client": "Client"
-      }
+      },
+      "viewToolCalls": "View tool calls"
     },
     "form": {
       "oauthSection": "OAuth protection",
@@ -1215,7 +1217,8 @@
       "group_update": "Change group",
       "group_delete": "Delete group",
       "group_member_add": "Add group member",
-      "group_member_remove": "Remove group member"
+      "group_member_remove": "Remove group member",
+      "tool_calls_dropped": "Tool Calls Dropped by Server"
     },
     "detail": {
       "title": "Audit Log Details",
@@ -1840,5 +1843,58 @@
     "noServers": "No server may grant this scope (check the servers' allowed scopes).",
     "otherScopes_one": "{{count}} other scope holds no tools: {{list}}",
     "otherScopes_other": "{{count}} other scopes hold no tools: {{list}}"
+  },
+  "toolCalls": {
+    "title": "Tool Calls",
+    "subtitle": "Who called which tool, reported by your servers. Arguments and results are not recorded.",
+    "refresh": "Refresh",
+    "export": "Export CSV",
+    "exportNote": "The calls that match the filters, newest first, up to 10,000",
+    "columnTime": "Time",
+    "columnTool": "Tool",
+    "columnServer": "Server",
+    "columnCaller": "Caller",
+    "columnOutcome": "Outcome",
+    "columnDuration": "Duration",
+    "server": "Server",
+    "allServers": "All servers",
+    "tool": "Tool",
+    "toolPlaceholder": "Tool name",
+    "caller": "Caller",
+    "callerPlaceholder": "Email, client or token label",
+    "outcomeLabel": "Outcome",
+    "allOutcomes": "All outcomes",
+    "period": "Period",
+    "periods": {
+      "1": "Last hour",
+      "24": "Last 24 hours",
+      "168": "Last 7 days",
+      "720": "Last 30 days",
+      "all": "All"
+    },
+    "clear": "Clear filters",
+    "deletedServer": "Deleted server",
+    "pat": "Personal token: {{label}}",
+    "outcome": {
+      "ok": "OK",
+      "error": "Error",
+      "invalid_arguments": "Invalid arguments",
+      "not_found": "Unknown tool",
+      "cancelled": "Cancelled",
+      "denied": "Denied"
+    },
+    "reason": {
+      "not_approved": "Tool not approved",
+      "denied_by_rule": "Denied by a rule",
+      "outside_only_rule": "Outside an \"only\" rule",
+      "unscoped_tool_requires_scope": "Tool has no bundle",
+      "missing_scope": "Token lacks the scope"
+    },
+    "empty": "No tool calls",
+    "emptyFiltered": "No reported call matches these filters. Try a longer period.",
+    "emptyHint": "Calls appear here once a server runs MCPGateToolAudit from examples/mcp_gate_hooks.py.",
+    "loadFailed": "Failed to load tool calls",
+    "exportFailed": "Failed to export tool calls",
+    "exported": "Exported {{n}} tool call(s)"
   }
 }

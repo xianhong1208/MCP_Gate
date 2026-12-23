@@ -23,6 +23,7 @@ import {
   X,
   Package,
   Users,
+  Activity,
 } from 'lucide-react'
 import clsx from 'clsx'
 import { IconButton, Avatar, Wordmark } from './ui'
@@ -54,6 +55,7 @@ const navItems = [
   { to: '/clients', icon: Bot, labelKey: 'nav.clients' },
   { to: '/consents', icon: ShieldCheck, labelKey: 'nav.consents' },
   { to: '/marketplace', icon: Store, labelKey: 'nav.marketplace' },
+  { to: '/tool-calls', icon: Activity, labelKey: 'nav.toolCalls' },
   { to: '/audit', icon: FileText, labelKey: 'nav.audit' },
 ]
 

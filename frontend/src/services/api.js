@@ -357,6 +357,15 @@ export const auditApi = {
   },
 }
 
+/** Tool calls reported by servers (#41) */
+export const toolCallsApi = {
+  async list({ serviceId, tool, outcome, caller, hours, page = 1, pageSize = 50 } = {}) {
+    return request(`/api/tool-calls${qs({
+      service_id: serviceId, tool, outcome, caller, hours, page, page_size: pageSize,
+    })}`)
+  },
+}
+
 // ==================== System ====================
 
 export const systemApi = {
