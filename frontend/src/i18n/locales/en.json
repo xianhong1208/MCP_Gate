@@ -10,7 +10,8 @@
     "audit": "Audit Logs",
     "bundles": "Bundles",
     "groups": "Groups",
-    "toolCalls": "Tool Calls"
+    "toolCalls": "Tool Calls",
+    "alerts": "Alerts"
   },
   "layout": {
     "appName": "MCP Gate",
@@ -1221,7 +1222,11 @@
       "tool_calls_dropped": "Tool Calls Dropped by Server",
       "tool_quota_create": "Add quota",
       "tool_quota_update": "Change quota",
-      "tool_quota_delete": "Delete quota"
+      "tool_quota_delete": "Delete quota",
+      "alert_rule_update": "Change alert rule",
+      "alert_channel_create": "Add alert channel",
+      "alert_channel_update": "Change alert channel",
+      "alert_channel_delete": "Delete alert channel"
     },
     "detail": {
       "title": "Audit Log Details",
@@ -1398,6 +1403,14 @@
       "no_limit": "Set a limit per day, per minute or both.",
       "invalid_limit": "A limit is 1 to {{max}}. To block a tool, use a deny rule.",
       "limit": "This server would receive more than {{max}} quotas."
+    },
+    "alerts": {
+      "unknown_rule": "There is no such alert rule.",
+      "unknown_setting": "This rule has no setting {{setting}}.",
+      "invalid_setting": "{{setting}} must be {{min}} to {{max}}.",
+      "invalid_url": "Enter a full {{schemes}} URL without a user name.",
+      "channel_not_found": "This channel no longer exists.",
+      "too_many_channels": "There can be at most {{max}} channels."
     }
   },
   "components": {
@@ -1965,6 +1978,129 @@
       "perDay": "A whole number from 1 to 1,000,000,000.",
       "perMinute": "A whole number from 1 to 1,000,000,000.",
       "noLimit": "Set a limit per day, per minute or both."
+    }
+  },
+  "alerts": {
+    "title": "Alerts",
+    "subtitle": "MCP Gate checks its rules every minute and opens one alert per problem.",
+    "views": {
+      "alerts": "Alerts",
+      "channels": "Channels",
+      "rules": "Rules"
+    },
+    "filterOpen": "Open",
+    "filterClosed": "Closed",
+    "open": "Open",
+    "closed": "Closed",
+    "off": "Off",
+    "openCount": "{{n}} open alerts",
+    "refresh": "Refresh",
+    "view": "View",
+    "since": "Since {{time}}",
+    "between": "{{from}} to {{to}}",
+    "noneOpen": "No open alerts",
+    "noneClosed": "No closed alerts",
+    "noneHint": "An alert closes 5 minutes after its problem is gone.",
+    "text": {
+      "server_offline": "{{server}} is offline",
+      "feed_stale": "{{server}} no longer reads the policy feed. Changes to approvals, access rules and quotas do not reach it.",
+      "calls_dropped": "{{server}} lost some of its call reports",
+      "tool_errors": "{{tool}} on {{server}} fails: {{errors}} of {{calls}} calls",
+      "quota_near": "{{caller}} used {{calls}} of {{limit}} calls today on {{server}}",
+      "quota_reached": "{{caller}} used up the daily quota of {{limit}} calls on {{server}}",
+      "tool_pending": "{{server}} has tools waiting for approval: {{n}}",
+      "token_replay": "A code or refresh token of {{caller}} was used twice",
+      "signin_failures": "{{n}} failed sign-ins to the console",
+      "calls_refused": "{{caller}} was refused {{n}} times on {{server}}"
+    },
+    "channels": {
+      "title": "Channels",
+      "subtitle": "Each channel gets a message when an alert opens and when it is resolved.",
+      "add": "Add channel",
+      "addTitle": "Add channel",
+      "editTitle": "Edit channel",
+      "typeLabel": "Type",
+      "type": {
+        "discord": "Discord",
+        "slack": "Slack",
+        "teams": "Microsoft Teams",
+        "webhook": "Webhook"
+      },
+      "nameLabel": "Name",
+      "namePlaceholder": "Operations",
+      "urlHelp": {
+        "discord": "Channel settings, Integrations, Webhooks. The URL is a password: it is stored encrypted and not shown again.",
+        "slack": "A Slack app with Incoming Webhooks. The URL is a password: it is stored encrypted and not shown again.",
+        "teams": "The channel's Workflows, a template that posts webhook alerts. The URL is a password: it is stored encrypted and not shown again.",
+        "webhook": "Your own receiver, http or https. Messages are signed; you get the secret after saving."
+      },
+      "urlKeep": "Leave empty to keep {{url}}",
+      "enabledLabel": "Send alerts to this channel",
+      "enabledHelp": "Switching it off drops messages that are still waiting.",
+      "empty": "No channels",
+      "emptyHint": "Without a channel, alerts are shown only here.",
+      "footnote": "A channel that fails is tried again for 24 hours. Discord, Slack and Teams get server, tool and caller names, but no arguments, results or error messages.",
+      "test": "Test",
+      "testSent": "Test message sent",
+      "testFailed": "The test failed: {{reason}}",
+      "saved": "Channel saved",
+      "deleted": "Channel deleted",
+      "deleteTarget": "the channel {{name}}",
+      "lastSent": "Last message {{time}}",
+      "neverSent": "No message sent yet",
+      "failed": "Failed {{time}}: {{reason}}",
+      "httpError": "it answered with HTTP {{status}}",
+      "deliveryError": {
+        "timeout": "no answer in time",
+        "connection_failed": "could not connect",
+        "host_not_found": "the host name was not found",
+        "address_refused": "MCP Gate does not connect to this address",
+        "internal": "an error in MCP Gate, see its log"
+      },
+      "secretTitle": "Signing secret",
+      "secretNote": "Copy it now. It is not shown again. Your receiver uses it to check that a message comes from MCP Gate.",
+      "errors": {
+        "name": "Enter a name.",
+        "url": "Enter the full URL, starting with https://.",
+        "webhookUrl": "Enter the full URL, starting with https:// or http://."
+      }
+    },
+    "rules": {
+      "title": "Rules",
+      "subtitle": "Rules apply to all active servers. A change works within a minute.",
+      "saved": "Rule saved",
+      "defaults": "Defaults",
+      "range": "{{name}}: a whole number from {{min}} to {{max}}.",
+      "limit": {
+        "percent": "Percent",
+        "min_calls": "At least calls",
+        "minutes": "Minutes",
+        "count": "Times"
+      },
+      "name": {
+        "server_offline": "Server offline",
+        "feed_stale": "Server stopped reading the policy feed",
+        "calls_dropped": "Call reports lost",
+        "tool_errors": "Tool fails often",
+        "quota_near": "Daily quota almost used",
+        "quota_reached": "Daily quota used up",
+        "tool_pending": "Tools waiting for approval",
+        "token_replay": "Token used twice",
+        "signin_failures": "Failed sign-ins",
+        "calls_refused": "Caller refused repeatedly"
+      },
+      "about": {
+        "server_offline": "The health check failed three times in a row.",
+        "feed_stale": "No poll for 10 minutes, although the server is online.",
+        "calls_dropped": "A server said in the last hour that it had to drop reports.",
+        "tool_errors": "The share of failed calls in this many minutes, once there are enough calls.",
+        "quota_near": "A caller used this share of a daily quota.",
+        "quota_reached": "A caller used all of a daily quota.",
+        "tool_pending": "A server has new or changed tools.",
+        "token_replay": "An authorization code or refresh token was used again in the last hour. It may have been stolen.",
+        "signin_failures": "Failed sign-ins to the console in this many minutes, all accounts together.",
+        "calls_refused": "Refused calls with one token in this many minutes, not counting quotas."
+      }
     }
   }
 }

@@ -10,7 +10,8 @@
     "audit": "稽核日誌",
     "bundles": "工具組合",
     "groups": "群組",
-    "toolCalls": "工具呼叫"
+    "toolCalls": "工具呼叫",
+    "alerts": "警示"
   },
   "layout": {
     "appName": "MCP Gate",
@@ -1199,7 +1200,11 @@
       "tool_calls_dropped": "Server 丟棄的工具呼叫",
       "tool_quota_create": "新增配額",
       "tool_quota_update": "修改配額",
-      "tool_quota_delete": "刪除配額"
+      "tool_quota_delete": "刪除配額",
+      "alert_rule_update": "修改警示規則",
+      "alert_channel_create": "新增警示管道",
+      "alert_channel_update": "修改警示管道",
+      "alert_channel_delete": "刪除警示管道"
     },
     "detail": {
       "title": "稽核日誌詳情",
@@ -1376,6 +1381,14 @@
       "no_limit": "請設定每天、每分鐘或兩者的次數。",
       "invalid_limit": "次數須為 1 到 {{max}}。要完全擋掉某個 tool，請用拒絕規則。",
       "limit": "這台 server 收到的配額會超過 {{max}} 個。"
+    },
+    "alerts": {
+      "unknown_rule": "沒有這條警示規則。",
+      "unknown_setting": "這條規則沒有 {{setting}} 這個設定。",
+      "invalid_setting": "{{setting}} 須為 {{min}} 到 {{max}}。",
+      "invalid_url": "請輸入完整的 {{schemes}} 網址，不可包含使用者名稱。",
+      "channel_not_found": "這個管道已經不存在。",
+      "too_many_channels": "最多只能有 {{max}} 個管道。"
     }
   },
   "components": {
@@ -1939,6 +1952,129 @@
       "perDay": "請輸入 1 到 1,000,000,000 的整數。",
       "perMinute": "請輸入 1 到 1,000,000,000 的整數。",
       "noLimit": "請設定每天、每分鐘或兩者的次數。"
+    }
+  },
+  "alerts": {
+    "title": "警示",
+    "subtitle": "MCP Gate 每分鐘檢查規則，每個問題只開一筆警示。",
+    "views": {
+      "alerts": "警示",
+      "channels": "通知管道",
+      "rules": "規則"
+    },
+    "filterOpen": "進行中",
+    "filterClosed": "已解除",
+    "open": "進行中",
+    "closed": "已解除",
+    "off": "已停用",
+    "openCount": "{{n}} 筆進行中的警示",
+    "refresh": "重新整理",
+    "view": "查看",
+    "since": "{{time}} 開始",
+    "between": "{{from}} 到 {{to}}",
+    "noneOpen": "沒有進行中的警示",
+    "noneClosed": "沒有已解除的警示",
+    "noneHint": "問題消失 5 分鐘後，警示會自動解除。",
+    "text": {
+      "server_offline": "{{server}} 離線",
+      "feed_stale": "{{server}} 不再讀取政策 feed，核准、存取規則與配額的變更不會生效。",
+      "calls_dropped": "{{server}} 遺失了部分呼叫回報",
+      "tool_errors": "{{server}} 的 {{tool}} 經常失敗：{{calls}} 次呼叫中有 {{errors}} 次錯誤",
+      "quota_near": "{{caller}} 今天在 {{server}} 已呼叫 {{calls}} 次，上限 {{limit}} 次",
+      "quota_reached": "{{caller}} 已用完 {{server}} 的每日配額 {{limit}} 次",
+      "tool_pending": "{{server}} 有 {{n}} 個 tool 等待核准",
+      "token_replay": "{{caller}} 的授權碼或 refresh token 被重複使用",
+      "signin_failures": "管理台登入失敗 {{n}} 次",
+      "calls_refused": "{{caller}} 在 {{server}} 被拒絕 {{n}} 次"
+    },
+    "channels": {
+      "title": "通知管道",
+      "subtitle": "警示開始與解除時，各送一則訊息到每個管道。",
+      "add": "新增管道",
+      "addTitle": "新增管道",
+      "editTitle": "編輯管道",
+      "typeLabel": "類型",
+      "type": {
+        "discord": "Discord",
+        "slack": "Slack",
+        "teams": "Microsoft Teams",
+        "webhook": "Webhook"
+      },
+      "nameLabel": "名稱",
+      "namePlaceholder": "維運群組",
+      "urlHelp": {
+        "discord": "在頻道設定的「整合」→「Webhook」取得。網址等同密碼，會加密儲存，之後不再顯示。",
+        "slack": "在啟用 Incoming Webhooks 的 Slack app 取得。網址等同密碼，會加密儲存，之後不再顯示。",
+        "teams": "在頻道的「工作流程」選擇張貼 webhook 警示的範本取得。網址等同密碼，會加密儲存，之後不再顯示。",
+        "webhook": "自己的接收端，http 或 https 都可以。訊息附有簽章，儲存後會顯示密鑰。"
+      },
+      "urlKeep": "留空就沿用 {{url}}",
+      "enabledLabel": "把警示送到這個管道",
+      "enabledHelp": "停用時，還沒送出的訊息會一併捨棄。",
+      "empty": "沒有通知管道",
+      "emptyHint": "沒有管道時，警示只會顯示在這裡。",
+      "footnote": "送不出去時會持續重試 24 小時。訊息會寫出 server、tool 與呼叫者的名稱，不含參數、回傳內容與錯誤訊息。",
+      "test": "測試",
+      "testSent": "測試訊息已送出",
+      "testFailed": "測試失敗：{{reason}}",
+      "saved": "管道已儲存",
+      "deleted": "管道已刪除",
+      "deleteTarget": "管道「{{name}}」",
+      "lastSent": "最近一則訊息：{{time}}",
+      "neverSent": "還沒送過訊息",
+      "failed": "{{time}} 傳送失敗：{{reason}}",
+      "httpError": "對方回應 HTTP {{status}}",
+      "deliveryError": {
+        "timeout": "對方逾時未回應",
+        "connection_failed": "無法連線",
+        "host_not_found": "找不到這個主機名稱",
+        "address_refused": "MCP Gate 不連線到這個位址",
+        "internal": "MCP Gate 內部錯誤，請看它的 log"
+      },
+      "secretTitle": "簽章密鑰",
+      "secretNote": "請現在複製，之後不會再顯示。接收端用它確認訊息來自 MCP Gate。",
+      "errors": {
+        "name": "請輸入名稱。",
+        "url": "請輸入以 https:// 開頭的完整網址。",
+        "webhookUrl": "請輸入以 https:// 或 http:// 開頭的完整網址。"
+      }
+    },
+    "rules": {
+      "title": "規則",
+      "subtitle": "規則套用到所有啟用中的 server，修改後一分鐘內生效。",
+      "saved": "規則已儲存",
+      "defaults": "恢復預設",
+      "range": "{{name}}：請輸入 {{min}} 到 {{max}} 的整數。",
+      "limit": {
+        "percent": "百分比",
+        "min_calls": "最少呼叫次數",
+        "minutes": "分鐘",
+        "count": "次數"
+      },
+      "name": {
+        "server_offline": "Server 離線",
+        "feed_stale": "Server 停止讀取政策 feed",
+        "calls_dropped": "呼叫回報遺失",
+        "tool_errors": "Tool 經常失敗",
+        "quota_near": "每日配額即將用完",
+        "quota_reached": "每日配額已用完",
+        "tool_pending": "有 tool 等待核准",
+        "token_replay": "Token 被重複使用",
+        "signin_failures": "登入失敗",
+        "calls_refused": "呼叫者一再被拒絕"
+      },
+      "about": {
+        "server_offline": "健康檢查連續失敗 3 次。",
+        "feed_stale": "Server 在線上，但已 10 分鐘沒有讀取。",
+        "calls_dropped": "過去一小時內，有 server 表示不得不丟棄回報。",
+        "tool_errors": "在這段時間內，呼叫次數足夠時，失敗所占的比例。",
+        "quota_near": "呼叫者用掉每日配額的這個比例。",
+        "quota_reached": "呼叫者用完每日配額。",
+        "tool_pending": "Server 有新的或變更過的 tool。",
+        "token_replay": "過去一小時內，授權碼或 refresh token 被再次使用，可能已遭竊。",
+        "signin_failures": "這段時間內管理台登入失敗的次數，所有帳號合計。",
+        "calls_refused": "這段時間內同一張 token 被拒絕的次數，不含超過配額。"
+      }
     }
   }
 }
