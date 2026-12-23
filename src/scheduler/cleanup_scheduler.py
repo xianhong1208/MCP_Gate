@@ -15,7 +15,7 @@ from db.models import local_now
 from src.audit import record_scheduled_purge
 from src.adapters import (
     AdminSessionAdapter, AuditLogAdapter, OAuthAuthRequestAdapter, OAuthClientAdapter, OAuthCodeAdapter,
-    OAuthTokenAdapter, ServiceAdapter, TokenUsageAdapter,
+    OAuthTokenAdapter, ServiceAdapter, TokenUsageAdapter, ToolCallAdapter,
 )
 from src.config import Config
 
@@ -40,6 +40,7 @@ class CleanupScheduler:
         self.oauth_cleanup_hours = 6
         self.usage_retention_days = 30
         self.audit_retention_days = 90
+        self.tool_call_retention_days = 90
         self.health_check_seconds = 30
         self.health_check_enabled = True
         self.health_check_concurrency = 8
@@ -56,11 +57,13 @@ class CleanupScheduler:
     def configure(self, oauth_cleanup_hours: int = 6, usage_retention_days: int = 30,
                   audit_retention_days: int = 90, health_check_seconds: int = 30,
                   health_check_enabled: bool = True, health_check_concurrency: int = 8,
-                  health_check_timeout_seconds: float = 10.0, health_write_interval_minutes: int = 5):
+                  health_check_timeout_seconds: float = 10.0, health_write_interval_minutes: int = 5,
+                  tool_call_retention_days: int = 90):
         """Apply the `scheduler` config section (call before start(); the intervals are fixed when jobs are added)."""
         self.oauth_cleanup_hours = oauth_cleanup_hours
         self.usage_retention_days = usage_retention_days
         self.audit_retention_days = audit_retention_days
+        self.tool_call_retention_days = tool_call_retention_days
         self.health_check_seconds = health_check_seconds
         self.health_check_enabled = health_check_enabled
         self.health_check_concurrency = health_check_concurrency
@@ -79,6 +82,8 @@ class CleanupScheduler:
                                replace_existing=True)
         self.scheduler.add_job(self._cleanup_old_usage, CronTrigger(hour=3, minute=0),
                                id="cleanup_old_usage", name="Clean up old token events", replace_existing=True)
+        self.scheduler.add_job(self._cleanup_old_tool_calls, CronTrigger(hour=3, minute=30),
+                               id="cleanup_old_tool_calls", name="Clean up old tool calls", replace_existing=True)
         self.scheduler.add_job(self._cleanup_old_audit_logs, CronTrigger(hour=4, minute=0),
                                id="cleanup_old_audit_logs", name="Clean up old audit logs", replace_existing=True)
         self.scheduler.add_job(self._signing_keys_task, IntervalTrigger(minutes=KEY_JOB_MINUTES),
@@ -115,7 +120,7 @@ class CleanupScheduler:
 
     def _purge_jobs(self):
         return (("expired_oauth", self._purge_oauth), ("old_usage", self._purge_old_usage),
-                ("old_audit_logs", self._purge_old_audit_logs))
+                ("old_tool_calls", self._purge_old_tool_calls), ("old_audit_logs", self._purge_old_audit_logs))
 
     @staticmethod
     def _run_purge(purge) -> int:
@@ -142,6 +147,9 @@ class CleanupScheduler:
 
     async def _cleanup_old_usage(self) -> int:
         return self._scheduled("old_usage", self._purge_old_usage)
+
+    async def _cleanup_old_tool_calls(self) -> int:
+        return self._scheduled("old_tool_calls", self._purge_old_tool_calls)
 
     async def _cleanup_old_audit_logs(self) -> int:
         return self._scheduled("old_audit_logs", self._purge_old_audit_logs)
@@ -191,6 +199,13 @@ class CleanupScheduler:
         if deleted:
             logger.info(f"Cleaned up {deleted} old token events")
         record_scheduled_purge(db, "old_usage", deleted, {"retention_days": self.usage_retention_days})
+        return deleted
+
+    def _purge_old_tool_calls(self, db: Session) -> int:
+        deleted = ToolCallAdapter.delete_older_than(db, local_now() - timedelta(days=self.tool_call_retention_days))
+        if deleted:
+            logger.info(f"Cleaned up {deleted} old tool calls")
+        record_scheduled_purge(db, "old_tool_calls", deleted, {"retention_days": self.tool_call_retention_days})
         return deleted
 
     def _purge_old_audit_logs(self, db: Session) -> int:

@@ -4,6 +4,10 @@ All notable changes to MCP Gate (formerly MCP Center) are documented here. The f
 
 ## [Unreleased]
 
+### Added
+
+- **Servers can report their tool calls** (#41). `POST /oauth/calls` takes batches of up to 500 calls from a server's resource-server client and stores tool, caller, outcome, a reason code, start time and duration; arguments, results and error messages are not recorded. MCP Gate looks up the caller from the token itself, and a batch sent twice is stored once. Calls are kept for 90 days (`scheduler.tool_call_retention_days`, env `TOOL_CALL_RETENTION_DAYS`). The migration adds one table, `tool_calls`, and changes no existing one.
+
 ## [1.6.0] — 2026-11-30
 
 ### Added

@@ -25,7 +25,8 @@ def test_manual_cleanup_reports_failed_jobs(owner_client, monkeypatch):
 def test_manual_cleanup_success_still_200(owner_client):
     r = owner_client.post("/api/system/cleanup/run")
     assert r.status_code == 200, r.text
-    assert r.json()["results"] == {"expired_oauth": 0, "old_usage": 0, "old_audit_logs": 0}
+    assert r.json()["results"] == {"expired_oauth": 0, "old_usage": 0, "old_tool_calls": 0,
+                                   "old_audit_logs": 0}
 
 
 async def test_scheduled_job_still_swallows_and_logs(monkeypatch, engine):

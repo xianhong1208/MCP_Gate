@@ -9,7 +9,8 @@ import uuid
 from datetime import datetime, timezone
 
 from sqlalchemy import (
-    Boolean, Column, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint, Uuid, false as sa_false, true as sa_true,
+    Boolean, Column, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint, Uuid, false as sa_false,
+    true as sa_true,
 )
 from sqlalchemy.orm import relationship
 
@@ -815,6 +816,41 @@ class TokenUsage(Base):
     count = Column(Integer, default=1, nullable=False, server_default="1")
 
     service = relationship("Service")
+
+
+# How a reported tool call ended (tool_calls.outcome)
+TOOL_CALL_OUTCOMES = ("ok", "error", "invalid_arguments", "not_found", "cancelled", "denied")
+
+
+class ToolCall(Base):
+    """One tool call a server reported through /oauth/calls (#41). No arguments, results or error messages.
+
+    Who called is copied from the token record, which is deleted a week after the token expires. ``call_id`` is made
+    by the server; unique per audience, so a batch sent twice is stored once."""
+    __tablename__ = "tool_calls"
+    __table_args__ = (
+        UniqueConstraint("audience", "call_id", name="uq_tool_calls_audience_call_id"),
+        Index("ix_tool_calls_service_id_tool_name_started_at", "service_id", "tool_name", "started_at"),
+        Index("ix_tool_calls_sub_started_at", "sub", "started_at"),
+    )
+
+    id = Column(Uuid, primary_key=True, default=uuid.uuid4)
+    call_id = Column(String(64), nullable=False)
+    audience = Column(String(256), nullable=False)
+    service_id = Column(Uuid, ForeignKey("services.id", ondelete="SET NULL"), nullable=True)
+    tool_name = Column(String(128), nullable=False)
+    outcome = Column(String(20), nullable=False)
+    # A code or an exception class name ("needs_scope", "ValueError")
+    reason = Column(String(64), nullable=True)
+    started_at = Column(DateTime, nullable=False, index=True)  # the server's clock
+    duration_ms = Column(Integer, nullable=True)
+    jti = Column(String(64), nullable=False)
+    token_kind = Column(String(16), nullable=False)
+    token_label = Column(String(128), nullable=True)
+    client_id = Column(String(CLIENT_ID_LENGTH), nullable=True)
+    client_name = Column(String(128), nullable=True)
+    sub = Column(String(128), nullable=False)
+    received_at = Column(DateTime, default=local_now, nullable=False)
 
 
 # ==================== Audit ====================

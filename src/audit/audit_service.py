@@ -55,6 +55,7 @@ class AuditAction(str, Enum):
     TOOL_REJECT = "tool_reject"
     TOOL_APPROVE_ALL = "tool_approve_all"
     TOOL_REPORT = "tool_report"
+    TOOL_CALLS_DROPPED = "tool_calls_dropped"
     # Tool access (#37)
     TOOL_SCOPE_SET = "tool_scope_set"
     TOOL_RULE_CREATE = "tool_rule_create"

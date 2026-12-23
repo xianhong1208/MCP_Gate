@@ -178,6 +178,8 @@ class SchedulerConfig(BaseModel):
     # Token events (dashboard statistics) and audit log entries older than this are deleted daily
     usage_retention_days: int = Field(30, ge=1)
     audit_retention_days: int = Field(90, ge=1)
+    # Tool calls reported by servers (#41)
+    tool_call_retention_days: int = Field(90, ge=1)
     health_check_enabled: bool = True
     health_check_seconds: int = Field(30, ge=5)
     # Services checked at the same time, and how long one check may take before it counts as failed

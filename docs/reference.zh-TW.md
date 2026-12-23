@@ -306,6 +306,26 @@ MCP Gate 自己的測試會拿 `examples/mcp_gate_hooks.py` 跑這兩份向量�
 | FastMCP 4.1.5 `BearerAuth` | 個人存取 token | 一次 403。呼叫拋出 `MCPError`,內容是原因說明("A personal access token cannot gain scopes: issue a new one …")。 |
 | VS Code、Codex、Cursor | | 未測試:測試機上沒有安裝。2026 年 2 月的回報指出 Cursor 不會追加授權。這些 client 的使用者會看到原因說明;也可以把該 scope 設為預設(首次登入時就授予)。 |
 
+### Tool 呼叫回報
+
+server 是離線驗證 token,所以要由 server 回報,MCP Gate 才知道有哪些 tool 呼叫。`POST /oauth/calls`(form-encoded,驗證方式同 `/oauth/revoked`;metadata 裡是 `tool_call_report_endpoint`)接收 `calls`,一個最多 500 個物件的 JSON 陣列,body 最大 1 MiB:
+
+| 欄位 | 內容 |
+|---|---|
+| `call_id` | 8 到 64 個英數字、`-` 或 `_`,由 server 產生。送過的 `call_id` 不會再存一次,所以沒收到回應的回報可以重送。 |
+| `jti` | 這次呼叫所用 token 的 id。MCP Gate 由它查出 client 與使用者。 |
+| `tool` | 呼叫端要求的 tool 名稱,超過 128 個字元會截短。 |
+| `outcome` | `ok`、`error`、`invalid_arguments`、`not_found`、`cancelled` 或 `denied`。 |
+| `reason` | 選填:代碼或例外類別名稱(`needs_scope`、`ValueError`),最多 64 個字元。不要送錯誤訊息,裡面可能有使用者資料。 |
+| `started_at` | Unix 時間。未來的時間會存成收到回報的時間。 |
+| `duration_ms` | 選填。 |
+
+選填的 form 欄位 `dropped` 是 server 從上次回報之後不得不丟棄的呼叫數,會寫進稽核紀錄。
+
+回應是 `{"accepted", "duplicates", "unknown"}`。`unknown` 列出 token 不是簽發給這台 server、或已經沒有紀錄(token 紀錄在到期 7 天後刪除)的 `call_id`,這些呼叫不會存下來。只要有一筆格式錯誤,整份回報就以 400 拒絕,什麼都不存。
+
+呼叫紀錄保留 90 天(`TOOL_CALL_RETENTION_DAYS`)。紀錄的內容就是 server 回報的內容:被入侵的 server 可以漏報或捏造用自己的 token 進行的呼叫,但寫不進別台 server 的紀錄。
+
 ### 連接 MCP client
 
 每台 server 頁面上的 **連接用戶端** 面板(服務列表的插頭圖示也會帶到這裡;列表上方的 **連接用戶端** 則一次產生所有 server),提供 **Claude Code、Cursor、VS Code 與 Codex** 的現成設定:每個 client 一個分頁,client 有指令就給指令,還有它讀取的設定檔(可複製或下載)與步驟。每個片段裡的 server 網址都是那台 server 的 **audience**:client 會把它連線的網址當成 RFC 8707 的 `resource` 送出,而 MCP Gate 只接受已登記的 audience,同一台 server 換個寫法就會得到 `invalid_target`。audience 不是 `http(s)` 網址時,改用 server 自己的位址。
@@ -341,7 +361,7 @@ MCP Gate 自己的測試會拿 `examples/mcp_gate_hooks.py` 跑這兩份向量�
 | 類別 | 端點 |
 |---|---|
 | OAuth(公開) | `GET /.well-known/oauth-authorization-server` · `GET /.well-known/openid-configuration` · `GET /.well-known/jwks.json` · `POST /oauth/register` · `GET /oauth/authorize` · `GET/POST /oauth/authorize/requests/{id}[/decision]`(同意頁)· `POST /oauth/token` · `POST /oauth/revoke` · `POST /oauth/introspect` |
-| Resource server | `POST /oauth/revoked`(撤銷清單)· `POST /oauth/usage`(使用回報)· `POST /oauth/policy`(tool policy feed)· `POST /oauth/tool-report`(tool 回報);需綁定到該 server 的 confidential client,見[撤銷清單](#撤銷清單)與 [Server 上的 tool 核准](#server-上的-tool-核准) |
+| Resource server | `POST /oauth/revoked`(撤銷清單)· `POST /oauth/usage`(使用回報)· `POST /oauth/policy`(tool policy feed)· `POST /oauth/tool-report`(tool 回報)· `POST /oauth/calls`(tool 呼叫回報);需綁定到該 server 的 confidential client,見[撤銷清單](#撤銷清單)、[Server 上的 tool 核准](#server-上的-tool-核准)與 [Tool 呼叫回報](#tool-呼叫回報) |
 | 管理台 session | `GET /api/session/status` · `POST /api/session/setup` · `POST /api/session/login` · `POST /api/session/logout` · `GET /api/session/me` · `PUT /api/session/me/{profile,password}` · `GET /api/session/oauth/{github,google}/{start,callback}` |
 | 管理 API(需登入) | `/api/services*`(含 `/api/services/{id}/access`、`…/access-rules*`、`…/tools/{tool_id}/scopes`,見 [Tool 存取規則](#tool-存取規則))· `/api/groups*` · `/api/users` · `/api/client-config` · `/api/oauth/{clients,scopes,tokens,consents,keys,activity,overview,snippets}` · `/api/discovery/*` · `/api/marketplace*` · `/api/managed*` · `/api/byo-mcp*` · `/api/stats/*` · `/api/audit/*` · `/api/system/*` |
 | 維運 | `GET /health` · `WS /ws/services`(服務狀態即時推播) |
