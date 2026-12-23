@@ -393,6 +393,43 @@ MCP Gate 每分鐘檢查一組內建規則,發現狀況就開一筆警示。狀�
 - **API**(需要管理台 session):`GET /api/alerts` 可帶 `state`(`open`、`closed`、`all`)、`page`、`page_size`;`GET /api/alerts/rules`;`PUT /api/alerts/rules/{rule}` 內容為 `{"enabled": true, "settings": {"percent": 90}}`,會寫入稽核。沒帶的設定會回到預設值。關掉規則會一併關閉它的警示。
 - 已關閉的警示和稽核紀錄保留一樣久(`AUDIT_RETENTION_DAYS`)。
 
+**通知管道。** 警示開啟時送一則訊息,解除時再送一則,送到每個啟用中的管道。管道有四種,各需要一個網址:
+
+| 類型 | 網址從哪裡來 |
+|---|---|
+| `discord` | 頻道設定 → 整合 → Webhook |
+| `slack` | 啟用 Incoming Webhooks 的 Slack app |
+| `teams` | 頻道的「工作流程」→ 把 webhook 警示貼到頻道的範本 |
+| `webhook` | 自己的接收端;可以用 `http`,也可以是內網位址 |
+
+- **API**(需要管理台 session,變更會寫入稽核):`GET` 與 `POST /api/alerts/channels`,內容為 `{"name", "type", "url", "enabled"}`;`PUT /api/alerts/channels/{id}` 內容為 `{"name", "enabled"}`,要換網址再加 `url`;`DELETE /api/alerts/channels/{id}`;`POST /api/alerts/channels/{id}/test` 送出測試訊息,回傳 `{"error": null}` 或錯誤代碼。最多 20 個管道。
+- **Discord、Slack、Teams 的網址等同密碼。** 網址加密儲存,API、稽核紀錄與伺服器 log 只顯示主機名稱,最多再加末 4 碼。
+- **訊息內容。** 等待中的警示會合成一則送到聊天頻道,最多 12 行,並註明還有幾筆。`calls_dropped` 與 `token_replay` 沒有解除訊息。關掉規則不會送出訊息。
+- **管道送不出去時**,MCP Gate 會在 1、2、4 分鐘後再試,依此類推,間隔最長一小時,滿 24 小時就放棄該則訊息。`last_error` 是代碼:`http_404` 等狀態碼、`timeout`、`connection_failed`、`host_not_found`、`address_refused`(雲端 metadata 或保留位址)、`internal`(請看伺服器 log)。不會跟隨轉址,也不使用 `HTTP_PROXY` / `HTTPS_PROXY`。
+
+**接收 webhook。** 每個事件是一次 `POST`:
+
+```json
+{
+  "type": "alert.opened",
+  "issuer": "https://gate.example.com",
+  "message": "search on files fails: 12 of 40 calls",
+  "alert": {
+    "id": "0b7c…", "rule": "tool_errors",
+    "details": {"service_id": "5f0a…", "server": "files", "tool": "search", "calls": 40, "errors": 12},
+    "opened_at": "2026-12-23T10:15:00+08:00", "closed_at": null
+  }
+}
+```
+
+`type` 是 `alert.opened`、`alert.closed` 或 `test`(沒有 `alert`)。請回應 2xx。訊息依照 [Standard Webhooks](https://www.standardwebhooks.com) 簽章,可以直接用它的套件驗證;密鑰(`whsec_…`)只在新增管道時顯示一次。同一事件重送時 `webhook-id` 不變;MCP Gate 若在剛送出後停止,就可能重送。
+
+```python
+from standardwebhooks import Webhook
+
+event = Webhook(secret).verify(body, headers)   # 簽章或時間不對會丟出例外
+```
+
 ### OpenTelemetry
 
 MCP Gate 可以把 server 回報的 tool 呼叫,以及自身運作的統計數字,送到 OpenTelemetry collector 或任何接受 OTLP over HTTP 的服務。設定端點後才會啟用:

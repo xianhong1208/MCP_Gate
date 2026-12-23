@@ -17,6 +17,7 @@ from src.adapters import (
     AdminSessionAdapter, AlertAdapter, AuditLogAdapter, OAuthAuthRequestAdapter, OAuthClientAdapter, OAuthCodeAdapter,
     OAuthTokenAdapter, ServiceAdapter, TokenUsageAdapter, ToolCallAdapter,
 )
+from src.alerts.deliver import deliver
 from src.alerts.evaluate import evaluate
 from src.config import Config
 
@@ -91,7 +92,7 @@ class CleanupScheduler:
                                id="cleanup_old_alerts", name="Clean up old alerts", replace_existing=True)
         # Not a coroutine: APScheduler runs it in a thread, so counting a day of calls does not hold up requests
         self.scheduler.add_job(self.evaluate_alerts, IntervalTrigger(minutes=1), id="evaluate_alerts",
-                               name="Evaluate alert rules (#45)", replace_existing=True)
+                               name="Evaluate alert rules and send alerts (#45)", replace_existing=True)
         self.scheduler.add_job(self._signing_keys_task, IntervalTrigger(minutes=KEY_JOB_MINUTES),
                                id="signing_keys", name="Rotate, activate and delete signing keys (#30)",
                                replace_existing=True)
@@ -166,14 +167,15 @@ class CleanupScheduler:
 
     @staticmethod
     def evaluate_alerts() -> None:
-        db: Session = database.make_session()
-        try:
-            evaluate(db)
-        except Exception as e:
-            db.rollback()
-            logger.error(f"Evaluating the alert rules failed: {e}")
-        finally:
-            db.close()
+        for step in (evaluate, deliver):
+            db: Session = database.make_session()
+            try:
+                step(db)
+            except Exception as e:
+                db.rollback()
+                logger.error(f"Alerts: {step.__name__} failed: {type(e).__name__}: {e}")
+            finally:
+                db.close()
 
     async def _signing_keys_task(self) -> Optional[dict]:
         db: Session = database.make_session()

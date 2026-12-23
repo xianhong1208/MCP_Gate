@@ -928,6 +928,44 @@ class AlertRule(Base):
         return json.loads(self.settings)
 
 
+class AlertChannel(Base):
+    """Where alerts are sent (#45). The URL of a chat channel is a password: encrypted, and shown only as its hint."""
+    __tablename__ = "alert_channels"
+
+    id = Column(Uuid, primary_key=True, default=uuid.uuid4)
+    name = Column(String(64), nullable=False)
+    type = Column(String(16), nullable=False)  # discord | slack | teams | webhook
+    url_encrypted = Column(Text, nullable=False)
+    url_hint = Column(String(300), nullable=False)  # host and the last 4 characters
+    secret_encrypted = Column(Text, nullable=True)  # signs the messages of a webhook
+    enabled = Column(Boolean, nullable=False)
+    failures = Column(Integer, default=0, nullable=False)  # in a row
+    retry_at = Column(DateTime, nullable=True)
+    last_sent_at = Column(DateTime, nullable=True)
+    last_error = Column(String(32), nullable=True)  # a code; gone after the next success
+    last_error_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=local_now, nullable=False)
+    created_by = Column(String(256), nullable=True)
+
+    def to_dict(self) -> dict:
+        return {"id": str(self.id), "name": self.name, "type": self.type, "url": self.url_hint, "enabled": self.enabled,
+                "last_sent_at": format_datetime(self.last_sent_at), "last_error": self.last_error,
+                "last_error_at": format_datetime(self.last_error_at), "created_at": format_datetime(self.created_at)}
+
+
+class AlertDelivery(Base):
+    """A message a channel has not taken yet (src/alerts/deliver.py)."""
+    __tablename__ = "alert_deliveries"
+
+    id = Column(Uuid, primary_key=True, default=uuid.uuid4)
+    channel_id = Column(Uuid, ForeignKey("alert_channels.id", ondelete="CASCADE"), nullable=False, index=True)
+    alert_id = Column(Uuid, ForeignKey("alerts.id", ondelete="CASCADE"), nullable=False, index=True)
+    event = Column(String(8), nullable=False)  # opened | closed
+    created_at = Column(DateTime, nullable=False)
+
+    alert = relationship("Alert")
+
+
 # ==================== Audit ====================
 
 class AuditLog(Base):

@@ -7,6 +7,7 @@ from typing import Optional
 
 from db.models import local_now
 from src.adapters import AlertAdapter
+from src.alerts.messages import EVENTS
 from src.alerts.rules import RULES, find
 from src.logging import get_logger
 
@@ -38,7 +39,9 @@ def evaluate(db, now: Optional[datetime] = None) -> tuple:
         try:
             found = find(name, db, now, settings) if enabled else {}
             grace = CLOSE_AFTER if enabled else timedelta(0)
-            new, gone = AlertAdapter.apply(db, name, found, now=now, close_before=now - grace)
+            # nobody is told "resolved" about something that only happened, or because its rule was switched off
+            notify = ("opened", "closed") if enabled and name not in EVENTS else ("opened",)
+            new, gone = AlertAdapter.apply(db, name, found, now=now, close_before=now - grace, notify=notify)
         except Exception as e:
             db.rollback()
             logger.error(f"Alert rule {name} failed: {type(e).__name__}: {e}")

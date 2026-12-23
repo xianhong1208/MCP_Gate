@@ -394,6 +394,43 @@ MCP Gate checks a fixed list of rules every minute and opens an alert for each t
 - **API** (console session): `GET /api/alerts` with `state` (`open`, `closed`, `all`), `page` and `page_size`; `GET /api/alerts/rules`; `PUT /api/alerts/rules/{rule}` with `{"enabled": true, "settings": {"percent": 90}}`, audited. A setting left out goes back to its default. Switching a rule off closes its alerts.
 - Closed alerts are kept as long as the audit log (`AUDIT_RETENTION_DAYS`).
 
+**Channels.** MCP Gate sends a message when an alert opens and another when it is resolved, to every channel that is on. There are four types; each needs one URL:
+
+| Type | Where to get the URL |
+|---|---|
+| `discord` | channel settings → Integrations → Webhooks |
+| `slack` | a Slack app with Incoming Webhooks |
+| `teams` | the channel's Workflows → a template that posts webhook alerts to the channel |
+| `webhook` | your own receiver; `http` is allowed, and so is an address on the local network |
+
+- **API** (console session, changes audited): `GET` and `POST /api/alerts/channels` with `{"name", "type", "url", "enabled"}`; `PUT /api/alerts/channels/{id}` with `{"name", "enabled"}` and optionally a new `url`; `DELETE /api/alerts/channels/{id}`; `POST /api/alerts/channels/{id}/test` sends a test message and answers `{"error": null}` or an error code. There can be 20 channels.
+- **The URL is a password** for Discord, Slack and Teams. It is stored encrypted; the API, the audit log and the server log show the host and at most the last 4 characters.
+- **What is sent.** Everything waiting goes to a chat as one message: up to 12 lines and the number of further alerts. `calls_dropped` and `token_replay` have no "resolved" message. Switching a rule off sends nothing.
+- **When a channel fails**, MCP Gate tries again after 1, 2, 4 minutes and so on, at most an hour apart, and drops a message after 24 hours. `last_error` has a code: `http_404` and other statuses, `timeout`, `connection_failed`, `host_not_found`, `address_refused` (a cloud metadata or reserved address) or `internal` (see the server log). Redirects are not followed, and `HTTP_PROXY` / `HTTPS_PROXY` are not used.
+
+**Receiving the webhook.** Each event is one `POST`:
+
+```json
+{
+  "type": "alert.opened",
+  "issuer": "https://gate.example.com",
+  "message": "search on files fails: 12 of 40 calls",
+  "alert": {
+    "id": "0b7c…", "rule": "tool_errors",
+    "details": {"service_id": "5f0a…", "server": "files", "tool": "search", "calls": 40, "errors": 12},
+    "opened_at": "2026-12-23T10:15:00+08:00", "closed_at": null
+  }
+}
+```
+
+`type` is `alert.opened`, `alert.closed` or `test` (without `alert`). Answer with a 2xx status. Messages are signed as in [Standard Webhooks](https://www.standardwebhooks.com), so its libraries can check them; the secret (`whsec_…`) is shown once, when the channel is added. `webhook-id` is the same when an event is sent again: a repeat is possible if MCP Gate stops right after sending.
+
+```python
+from standardwebhooks import Webhook
+
+event = Webhook(secret).verify(body, headers)   # raises if the signature or the time is wrong
+```
+
 ### OpenTelemetry
 
 MCP Gate can send the reported tool calls and metrics about its own work to an OpenTelemetry collector, or to any service that accepts OTLP over HTTP. It is off until you set the endpoint:

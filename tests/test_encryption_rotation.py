@@ -116,7 +116,7 @@ def test_update_file_never_loses_a_concurrent_change(file_keyring):
 # ---------------------------------------------------------------------------
 @pytest.fixture
 def encrypted_rows(owner_client, db_session, file_keyring):
-    """A signing key (exists), a service static token, managed-server env vars, and one value from before #30."""
+    """A signing key (exists), a service static token, managed-server env vars, an alert webhook, and one value from before #30."""
     from db.models import ManagedMcpProcess, Service
 
     r = owner_client.post("/api/services", json={"name": "tok", "host": "127.0.0.1", "port": 8124,
@@ -127,6 +127,8 @@ def encrypted_rows(owner_client, db_session, file_keyring):
     db_session.add(Service(name="legacy", host="127.0.0.1", port=8125, mcp_path="/mcp",
                            auth_token_encrypted=_legacy_encrypt(TEST_KEY, "legacy-token")))
     db_session.commit()
+    assert owner_client.post("/api/alerts/channels", json={
+        "name": "hook", "type": "webhook", "url": "https://hooks.example.com/x"}).status_code == 201
     return {"service": r.json()["id"]}
 
 
