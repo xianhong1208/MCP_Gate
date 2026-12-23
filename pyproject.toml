@@ -26,6 +26,7 @@ dependencies = [
 
 [project.optional-dependencies]
 postgres = ["psycopg2-binary>=2.9.10"]
+otel = ["opentelemetry-sdk>=1.40.0", "opentelemetry-exporter-otlp-proto-http>=1.40.0"]
 
 [project.scripts]
 mcp-gate = "main:main"
@@ -65,6 +66,7 @@ dev = [
     "pytest-mock>=3.14.0",
     "ruff>=0.9.0",
     "fastmcp>=4.1.5",
+    "opentelemetry-exporter-otlp-proto-http>=1.40.0",
     "psycopg2-binary>=2.9.10",
 ]
 

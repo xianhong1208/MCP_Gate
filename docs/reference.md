@@ -70,6 +70,7 @@ A key may be set in one file only: the same key in two files, or a missing file,
 | `ALLOWED_HOSTS` | — | Comma-separated host names MCP Gate answers to besides the `OAUTH_ISSUER` host, `localhost` and IP addresses (e.g. a container service name); `*.suffix` wildcards, `*` disables the check. Other names get 421. |
 | `ENABLE_API_DOCS` | — | `true` exposes OpenAPI at `/docs`. Environment-only; not in the config files. |
 | `MCP_GATE_CONFIG_DIR` | `config` | The directory holding the five config files. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | — | Send tool calls and metrics to an OpenTelemetry collector ([OpenTelemetry](#opentelemetry)). |
 
 ### Upgrading to 1.4
 
@@ -342,7 +343,7 @@ mcp.run(transport="http", middleware=[Middleware(MCPGateScopeGate, pinning=pinni
 - **In the background.** Calls are sent every `flush_interval` seconds (10); a tool call never waits for MCP Gate.
 - **When MCP Gate is away**, up to `queue_size` calls (10,000) wait in memory. Beyond that the oldest are dropped, and MCP Gate is told how many.
 - **Restarts.** Calls waiting in memory are lost when the process ends, unless your server calls `await audit.close()` on shutdown. With `spool_file` they are also kept in a file (mode 600: tool names and token ids, no tokens) and sent after the restart. Each server process needs its own file.
-- **Recorded reasons** for a refused call: `not_approved`, `denied_by_rule`, `outside_only_rule`, `unscoped_tool_requires_scope`, `missing_scope`. For a failed call, the exception's class name.
+- **Recorded reasons** for a refused call: `not_approved`, `denied_by_rule`, `outside_only_rule`, `unscoped_tool_requires_scope`, `missing_scope`, `quota_exceeded`. For a failed call, the exception's class name.
 - **An MCP Gate older than 1.7** has no endpoint for it: the middleware logs that once and tries again every 5 minutes.
 
 In the console, **Tool Calls** lists the reported calls, newest first: the last 7 days by default, filtered by server, tool, caller (email, client or token label), outcome and period, with a CSV export of up to 10,000 calls. A server's page links to its own calls. `GET /api/tool-calls` (console session) takes the same filters: `service_id`, `tool`, `caller`, `outcome`, `hours`, `page`, `page_size`.
@@ -370,6 +371,45 @@ An optional form field `dropped` says how many calls the server had to discard s
 The answer is `{"accepted", "duplicates", "unknown"}`. `unknown` lists the `call_id`s whose token was not issued for this server or is no longer recorded (token records are deleted 7 days after they expire); those calls are not stored. A malformed entry refuses the whole report with 400 and stores nothing.
 
 Calls are kept for 90 days (`TOOL_CALL_RETENTION_DAYS`). The log is what the server reported: a compromised server can leave out or invent calls made with its own tokens, but cannot write calls for another server.
+
+### OpenTelemetry
+
+MCP Gate can send the reported tool calls and metrics about its own work to an OpenTelemetry collector, or to any service that accepts OTLP over HTTP. It is off until you set the endpoint:
+
+```bash
+OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
+```
+
+The Docker image has the packages; from source, install them with `uv sync --extra otel`. The standard `OTEL_*` variables apply, for example `OTEL_EXPORTER_OTLP_HEADERS` for an API key, `OTEL_SERVICE_NAME` (default `mcp-gate`) and `OTEL_METRIC_EXPORT_INTERVAL` (default 60000 ms). `OTEL_TRACES_EXPORTER=none` or `OTEL_METRICS_EXPORTER=none` leaves one signal out. Only `http/protobuf` is supported, not gRPC (port 4317).
+
+| Metric | Counts | Attributes |
+|---|---|---|
+| `mcp.server.operation.duration` (histogram, s) | tool calls the servers reported | `mcp_gate.server.name`, `gen_ai.tool.name`, `mcp_gate.outcome`, `error.type` |
+| `http.server.request.duration` (histogram, s) | requests to MCP Gate | `http.request.method`, `http.route`, `http.response.status_code` |
+| `mcp_gate.oauth.token.requests` (counter) | requests to the token endpoint | `mcp_gate.oauth.grant_type`; `error.type` when refused |
+| `mcp_gate.audit.events` (counter) | audit log entries: sign-ins, failed client authentication, replayed tokens, changes in the console | `mcp_gate.audit.action`, `mcp_gate.audit.status` |
+
+- **One span per tool call**, `tools/call <tool>`, with the real start time and duration. It reaches the collector after the server's report, about 10 seconds after the call, or later when MCP Gate was away.
+- **Callers.** A span has the ids of the user (`user.id`; for a client's own token, the client id), the client (`mcp_gate.client.id`) and the token (`mcp_gate.token.id`). Emails, names, arguments, results and error messages are not sent. Metrics never have a caller.
+- **Unknown tools** are counted together as `_OTHER`, because the caller made up the name.
+- **Only calls that are reported.** A server needs [`MCPGateToolAudit`](#tool-call-reports). A call reported twice is sent once.
+- **A collector that is away** delays no request. The SDK retries for a short time, then drops the data; it is still in MCP Gate's own log of tool calls. On shutdown MCP Gate waits at most 5 seconds.
+- The names follow the OpenTelemetry conventions for MCP, which are still in development and can change.
+
+**Traces from the server itself.** MCP Gate's spans say which tool ran and how long it took, not what happened inside. A FastMCP server makes such spans itself and continues the client's trace; it only needs the SDK (`pip install opentelemetry-sdk opentelemetry-exporter-otlp-proto-http`), set up before the server starts:
+
+```python
+from opentelemetry import trace
+from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import BatchSpanProcessor
+
+provider = TracerProvider()   # reads OTEL_SERVICE_NAME; the exporter reads OTEL_EXPORTER_OTLP_ENDPOINT
+provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter()))
+trace.set_tracer_provider(provider)
+```
+
+FastMCP's spans include the text of a tool's error, which can quote user data. Such a server sends each call as a span of its own, so set `OTEL_TRACES_EXPORTER=none` in MCP Gate if you do not want every call twice.
 
 ### Connecting MCP clients
 

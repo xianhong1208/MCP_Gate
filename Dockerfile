@@ -23,9 +23,9 @@ ENV UV_LINK_MODE=copy \
     UV_PROJECT_ENVIRONMENT=/app/.venv
 WORKDIR /app
 COPY pyproject.toml uv.lock .python-version ./
-# The application itself is not installed: main.py runs from /app. The postgres extra is included so DATABASE_URL
-# can point at PostgreSQL without a custom image.
-RUN uv sync --locked --no-dev --extra postgres --no-install-project --no-cache
+# The application itself is not installed: main.py runs from /app. The extras are included so DATABASE_URL can
+# point at PostgreSQL and OTEL_EXPORTER_OTLP_ENDPOINT at a collector without a custom image.
+RUN uv sync --locked --no-dev --extra postgres --extra otel --no-install-project --no-cache
 
 # ---- Runtime ----------------------------------------------------------------------
 FROM python:3.13-slim-trixie

@@ -13,6 +13,7 @@ from sqlalchemy import desc
 from fastapi import Request
 
 from db.models import AuditLog, local_now
+from src import telemetry
 from src.logging import get_logger
 from src.utils.client_ip import resolve_client_ip
 from src.utils.field_limits import clip
@@ -157,6 +158,7 @@ class AuditService:
         db.add(audit_log)
         db.commit()
         db.refresh(audit_log)
+        telemetry.audit_event(audit_log.action, audit_log.status)
         return audit_log
 
     @staticmethod

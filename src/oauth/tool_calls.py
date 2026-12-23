@@ -20,7 +20,8 @@ from typing import Optional
 from sqlalchemy.orm import Session
 
 from db.models import TOOL_CALL_OUTCOMES, OAuthClient, ToolCall, local_now
-from src.adapters import OAuthTokenAdapter, ToolCallAdapter
+from src import telemetry
+from src.adapters import OAuthTokenAdapter, ServiceAdapter, ToolCallAdapter
 from src.audit import ActorType, AuditAction, AuditService, AuditStatus, ResourceType
 from src.oauth.errors import OAuthError
 from src.oauth.service import resource_server_audience
@@ -149,7 +150,11 @@ def report_calls(db: Session, *, caller: OAuthClient, calls, dropped=None, ip: O
             "client_name": token.client.client_name if token.client else token.client_name_snapshot,
             "sub": token.sub,
         })
-    accepted = ToolCallAdapter.record_many(db, audience, list(rows.values()))
+    new = ToolCallAdapter.record_many(db, audience, list(rows.values()))
+    if new:
+        service = ServiceAdapter.get_by_audience(db, audience)
+        telemetry.tool_calls(service.name if service else None, new)
+    accepted = len(new)
     duplicates = len(parsed) - len(unknown) - accepted
     # A batch of nothing but duplicates is a retry whose answer was lost: its gap is already in the audit log
     if dropped and not (parsed and duplicates == len(parsed)):

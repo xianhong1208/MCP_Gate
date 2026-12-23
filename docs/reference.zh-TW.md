@@ -70,6 +70,7 @@ Access token 的 claim:`iss`、`sub`、`aud`、`scope`、`client_id`、`jti`、`
 | `ALLOWED_HOSTS` | — | 以逗號分隔、除 `OAUTH_ISSUER` 的 host、`localhost` 與 IP 位址外也要回應的主機名稱（例如容器的 service 名稱）；可用 `*.suffix` 萬用字元，`*` 會關閉此檢查。其他名稱一律回 421。 |
 | `ENABLE_API_DOCS` | — | `true` 會在 `/docs` 開放 OpenAPI。只讀環境變數,不在設定檔內。 |
 | `MCP_GATE_CONFIG_DIR` | `config` | 放五個設定檔的目錄。 |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | — | 把 tool 呼叫與統計數字送到 OpenTelemetry collector([OpenTelemetry](#opentelemetry))。 |
 
 ### 升級到 1.4
 
@@ -341,7 +342,7 @@ mcp.run(transport="http", middleware=[Middleware(MCPGateScopeGate, pinning=pinni
 - **在背景送出。** 每 `flush_interval` 秒(預設 10)送一次,tool 呼叫不必等 MCP Gate。
 - **MCP Gate 連不上時**,最多 `queue_size` 筆(預設 10,000)在記憶體裡等候。超過就丟棄最舊的,並告訴 MCP Gate 丟了幾筆。
 - **重新啟動。** 行程結束時,還在記憶體裡的呼叫會遺失,除非 server 在關閉時呼叫 `await audit.close()`。設定 `spool_file` 後會同時存在檔案裡(權限 600,內容是 tool 名稱與 token id,不含 token),重啟後補送。每個 server 行程要用自己的檔案。
-- **被拒絕的呼叫會記下原因**:`not_approved`、`denied_by_rule`、`outside_only_rule`、`unscoped_tool_requires_scope`、`missing_scope`。執行失敗的呼叫則記例外的類別名稱。
+- **被拒絕的呼叫會記下原因**:`not_approved`、`denied_by_rule`、`outside_only_rule`、`unscoped_tool_requires_scope`、`missing_scope`、`quota_exceeded`。執行失敗的呼叫則記例外的類別名稱。
 - **1.7 之前的 MCP Gate** 沒有這個端點:middleware 只記一次 log,之後每 5 分鐘再試一次。
 
 管理台的**工具呼叫**頁由新到舊列出回報的呼叫:預設是最近 7 天,可依服務、工具、呼叫者(email、client 或 token 標籤)、結果與期間篩選,並匯出最多 10,000 筆的 CSV。每台 server 的頁面都有連結,直接看它自己的呼叫。`GET /api/tool-calls`(需要管理台 session)接受同樣的篩選條件:`service_id`、`tool`、`caller`、`outcome`、`hours`、`page`、`page_size`。
@@ -369,6 +370,45 @@ mcp.run(transport="http", middleware=[Middleware(MCPGateScopeGate, pinning=pinni
 回應是 `{"accepted", "duplicates", "unknown"}`。`unknown` 列出 token 不是簽發給這台 server、或已經沒有紀錄(token 紀錄在到期 7 天後刪除)的 `call_id`,這些呼叫不會存下來。只要有一筆格式錯誤,整份回報就以 400 拒絕,什麼都不存。
 
 呼叫紀錄保留 90 天(`TOOL_CALL_RETENTION_DAYS`)。紀錄的內容就是 server 回報的內容:被入侵的 server 可以漏報或捏造用自己的 token 進行的呼叫,但寫不進別台 server 的紀錄。
+
+### OpenTelemetry
+
+MCP Gate 可以把 server 回報的 tool 呼叫,以及自身運作的統計數字,送到 OpenTelemetry collector 或任何接受 OTLP over HTTP 的服務。設定端點後才會啟用:
+
+```bash
+OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
+```
+
+Docker image 已包含所需套件;從原始碼執行時,用 `uv sync --extra otel` 安裝。標準的 `OTEL_*` 變數都適用,例如用 `OTEL_EXPORTER_OTLP_HEADERS` 帶 API key、`OTEL_SERVICE_NAME`(預設 `mcp-gate`)、`OTEL_METRIC_EXPORT_INTERVAL`(預設 60000 ms)。設 `OTEL_TRACES_EXPORTER=none` 或 `OTEL_METRICS_EXPORTER=none` 可以不送其中一種。只支援 `http/protobuf`,不支援 gRPC(port 4317)。
+
+| Metric | 統計內容 | 屬性 |
+|---|---|---|
+| `mcp.server.operation.duration`(histogram,秒) | server 回報的 tool 呼叫 | `mcp_gate.server.name`、`gen_ai.tool.name`、`mcp_gate.outcome`、`error.type` |
+| `http.server.request.duration`(histogram,秒) | 送到 MCP Gate 的請求 | `http.request.method`、`http.route`、`http.response.status_code` |
+| `mcp_gate.oauth.token.requests`(counter) | 對 token endpoint 的請求 | `mcp_gate.oauth.grant_type`;被拒絕時有 `error.type` |
+| `mcp_gate.audit.events`(counter) | 稽核紀錄:登入、client 驗證失敗、token 重放、管理台的變更 | `mcp_gate.audit.action`、`mcp_gate.audit.status` |
+
+- **每次 tool 呼叫一個 span**,名稱是 `tools/call <tool>`,帶有實際的開始時間與耗時。它在 server 回報後才送出,約比呼叫晚 10 秒;MCP Gate 斷線過的話會更晚。
+- **呼叫者。** span 帶有使用者(`user.id`;client 自己的 token 則是 client 編號)、client(`mcp_gate.client.id`)與 token(`mcp_gate.token.id`)的編號。不會送出 email、名稱、參數、回傳內容與錯誤訊息。統計數字一律不帶呼叫者。
+- **不存在的 tool** 合併計為 `_OTHER`,因為名稱是呼叫者自己填的。
+- **只有回報過的呼叫。** server 需要使用 [`MCPGateToolAudit`](#tool-呼叫回報)。重複回報的呼叫只送一次。
+- **collector 連不上時**不會拖慢任何請求。SDK 會短暫重試,之後丟棄資料;MCP Gate 自己的呼叫紀錄仍然完整。關閉時最多等 5 秒。
+- 名稱依照 OpenTelemetry 的 MCP 規範,該規範仍在開發中,名稱可能會變。
+
+**由 server 自己送出 trace。** MCP Gate 的 span 只說明執行了哪個 tool、花了多久,看不到內部發生什麼事。FastMCP server 本來就會產生這類 span,並接續 client 的 trace,只需要安裝 SDK(`pip install opentelemetry-sdk opentelemetry-exporter-otlp-proto-http`),並在 server 啟動前設定:
+
+```python
+from opentelemetry import trace
+from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import BatchSpanProcessor
+
+provider = TracerProvider()   # reads OTEL_SERVICE_NAME; the exporter reads OTEL_EXPORTER_OTLP_ENDPOINT
+provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter()))
+trace.set_tracer_provider(provider)
+```
+
+FastMCP 的 span 會包含 tool 錯誤訊息的全文,可能帶有使用者資料。這樣的 server 會自己為每次呼叫送出 span;不想讓每次呼叫出現兩次,就在 MCP Gate 設 `OTEL_TRACES_EXPORTER=none`。
 
 ### 連接 MCP client
 

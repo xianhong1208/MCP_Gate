@@ -641,11 +641,11 @@ class UserGroupCRUD:
 class ToolCallCRUD:
 
     @staticmethod
-    def record_many(db: Session, audience: str, rows: List[dict]) -> int:
-        """Store the calls whose call_id this audience has not reported yet, in one transaction; returns how many
-        were new. ON CONFLICT covers the same batch arriving twice at once."""
+    def record_many(db: Session, audience: str, rows: List[dict]) -> List[dict]:
+        """Store the calls whose call_id this audience has not reported yet, in one transaction; returns the
+        new ones. ON CONFLICT covers the same batch arriving twice at once."""
         if not rows:
-            return 0
+            return []
         known = {call_id for (call_id,) in db.query(ToolCall.call_id).filter(
             ToolCall.audience == audience, ToolCall.call_id.in_([r["call_id"] for r in rows]))}
         new = [r for r in rows if r["call_id"] not in known]
@@ -653,7 +653,7 @@ class ToolCallCRUD:
             insert = pg_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
             db.execute(insert(ToolCall).on_conflict_do_nothing(index_elements=["audience", "call_id"]), new)
             db.commit()
-        return len(new)
+        return new
 
     @staticmethod
     def _matching(db: Session, q, *, service_id=None, tool: Optional[str] = None, outcome: Optional[str] = None,
