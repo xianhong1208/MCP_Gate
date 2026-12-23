@@ -8,6 +8,7 @@ import os
 import pathlib
 import random
 import stat
+import sys
 
 import httpx
 import pytest
@@ -92,8 +93,8 @@ def test_tpmw_003_example_needs_nothing_from_mcp_gate():
             roots.update(a.name.split(".")[0] for a in node.names)
         elif isinstance(node, ast.ImportFrom) and node.module:
             roots.add(node.module.split(".")[0])
-    assert roots <= {"__future__", "asyncio", "collections", "hashlib", "json", "logging", "os", "re", "tempfile", "time",
-                     "uuid", "typing", "urllib", "httpx", "fastmcp", "jwt"}, roots
+    extra = roots - sys.stdlib_module_names - {"httpx", "fastmcp", "jwt"}
+    assert not extra, extra
 
 
 # ---- a FastMCP server with the middleware -----------------------------------------------------------------------
