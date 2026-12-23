@@ -244,7 +244,8 @@ def policy_feed_status(db: Session, audience: Optional[str], service=None) -> di
     has read the feed advertised ``rules1`` on its last poll, false when one did not (a 1.5 middleware lists and
     runs every approved tool whatever the rules say), null when none has read it. ``has_access_policy`` is true
     when the server has something to enforce (a rule, a scoped tool, or "require a scope"), so the console can
-    tell a harmless gap from rules that are silently not applied. Each resource server lists its ``features``."""
+    tell a harmless gap from rules that are silently not applied. ``quotas_enforced`` (#43) is ``rules_enforced`` for
+    ``quotas1``. Each resource server lists its ``features``."""
     status = feed_status(db, audience, "policy_polled_at")
     aud = status["audience"]
     clients = {c.client_id: c for c in (OAuthClientAdapter.list_resource_servers(db, aud) if aud else [])}
@@ -254,8 +255,9 @@ def policy_feed_status(db: Session, audience: Optional[str], service=None) -> di
         features = client.policy_features if client is not None else None
         entry["features"] = features.split() if features else []
         if client is not None and client.policy_polled_at is not None:
-            polled.append(has_feature(features, FEATURE_RULES))
-    status["rules_enforced"] = all(polled) if polled else None
+            polled.append(features)
+    for key, feature in (("rules_enforced", FEATURE_RULES), ("quotas_enforced", FEATURE_QUOTAS)):
+        status[key] = all(has_feature(f, feature) for f in polled) if polled else None
     if service is None and aud:
         service = ServiceAdapter.get_by_audience(db, aud)
     if service is None:

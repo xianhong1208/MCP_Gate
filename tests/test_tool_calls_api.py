@@ -139,4 +139,5 @@ def test_the_console_has_a_label_for_every_outcome_and_reason(locale):
     assert set(labels["outcome"]) == set(TOOL_CALL_OUTCOMES)
     source = pathlib.Path(_load_hooks_module().__file__).read_text("utf-8")
     refusals = set(re.findall(r'_access_verdict\(ACCESS_(?:HIDDEN|NEEDS_SCOPE), "(\w+)"', source))
-    assert len(refusals) == 5 and set(labels["reason"]) == refusals
+    refusals |= set(re.findall(r'_refused\(\w+, "denied", "(\w+)"\)', source))
+    assert len(refusals) == 6 and set(labels["reason"]) == refusals

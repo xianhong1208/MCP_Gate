@@ -128,6 +128,22 @@ export const accessApi = {
   },
 }
 
+/** Calls per minute and per day for a server's tools (#43) */
+export const quotasApi = {
+  async list(serviceId) {
+    return request(`${svc(serviceId)}/quotas`)
+  },
+  async create(serviceId, body) {
+    return request(`${svc(serviceId)}/quotas`, { method: 'POST', body: JSON.stringify(body) })
+  },
+  async update(serviceId, quotaId, body) {
+    return request(`${svc(serviceId)}/quotas/${encodeURIComponent(quotaId)}`, { method: 'PUT', body: JSON.stringify(body) })
+  },
+  async delete(serviceId, quotaId) {
+    return request(`${svc(serviceId)}/quotas/${encodeURIComponent(quotaId)}`, { method: 'DELETE' })
+  },
+}
+
 export const groupsApi = {
   async list() {
     return request('/api/groups')

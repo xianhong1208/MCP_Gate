@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field, StrictInt
 from sqlalchemy.orm import Session
 
 from db import get_db
-from db.models import AdminUser, ToolQuota
+from db.models import SUBJECT_CLIENT, SUBJECT_PAT, SUBJECT_USER, AdminUser, ToolQuota
 from src.adapters import ToolQuotaAdapter
 from src.adapters.exceptions import AdapterError
 from src.api.access_routes import _adapter_exc, _audit, _checked_length, _service, _subject_label
@@ -19,6 +19,7 @@ from src.tool_policy.validation import MAX_TOOLS_PER_RULE
 from src.utils.field_limits import column_limit
 
 router = APIRouter(tags=["Quotas"])
+TOP_CALLERS = 5
 
 
 class QuotaSubject(BaseModel):
@@ -46,6 +47,17 @@ def _info(db, quota: ToolQuota) -> dict:
     return data
 
 
+def _usage(db, quota: ToolQuota, used: dict) -> Optional[dict]:
+    if quota.per_day is None:
+        return None
+    top = sorted(used.items(), key=lambda item: (-item[1], item[0]))[:TOP_CALLERS]
+    kind = quota.subject_kind if quota.subject_kind in (SUBJECT_PAT, SUBJECT_CLIENT) else SUBJECT_USER
+    return {"callers": len(used), "top": [
+        # a client's own token has the client_id as its sub
+        {"id": i, "label": _subject_label(db, kind, i) or _subject_label(db, SUBJECT_CLIENT, i), "calls": calls}
+        for i, calls in top]}
+
+
 def _audited(quota: dict) -> dict:
     return {"subject": {"kind": quota["subject"]["kind"], "id": quota["subject"]["id"]},
             **{k: quota[k] for k in ("tools", "per_minute", "per_day", "note")}}
@@ -53,9 +65,12 @@ def _audited(quota: dict) -> dict:
 
 @router.get("/api/services/{service_id}/quotas")
 def list_quotas(service_id: str, db: Session = Depends(get_db), _: AdminUser = Depends(get_current_user)):
-    """The server's quotas."""
+    """The server's quotas. One with a daily limit has `usage_today`: how many callers used it and the ones that used it
+    most, counted from the calls the server reported."""
     service = _service(db, service_id)
-    quotas = [_info(db, q) for q in ToolQuotaAdapter.list_all(db, service)]
+    used = ToolQuotaAdapter.usage_today(db, service.effective_audience, ToolQuotaAdapter.for_server(db, service))["used"]
+    quotas = [{**_info(db, q), "usage_today": _usage(db, q, used.get(str(q.id), {}))}
+              for q in ToolQuotaAdapter.list_all(db, service)]
     return {"service_id": str(service.id), "quotas": quotas, "total": len(quotas)}
 
 

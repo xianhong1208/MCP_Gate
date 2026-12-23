@@ -27,7 +27,7 @@ const OUTCOME_TONES = {
 }
 /** 0.034 -> "3.4%"; a rate that is not zero never reads as 0% */
 const formatRate = (rate) => (rate < 0.001 ? '<0.1%' : `${Number((rate * 100).toFixed(1))}%`)
-const REASONS = ['not_approved', 'denied_by_rule', 'outside_only_rule', 'unscoped_tool_requires_scope', 'missing_scope']
+const REASONS = ['not_approved', 'denied_by_rule', 'outside_only_rule', 'unscoped_tool_requires_scope', 'missing_scope', 'quota_exceeded']
 
 /** A text filter that applies shortly after typing stops, so each letter is not a request of its own */
 function TextFilter({ value, onApply, ...rest }) {
