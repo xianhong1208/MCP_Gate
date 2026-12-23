@@ -342,6 +342,9 @@ SUBJECT_CLIENT = "client"
 SUBJECT_USER = "user"
 SUBJECT_GROUP = "group"
 SUBJECT_KINDS = (SUBJECT_PAT, SUBJECT_CLIENT, SUBJECT_USER, SUBJECT_GROUP)
+# ToolQuota only: every caller (a token's sub), each with the whole limit
+SUBJECT_EVERYONE = "everyone"
+QUOTA_SUBJECT_KINDS = (*SUBJECT_KINDS, SUBJECT_EVERYONE)
 
 
 def _iso_utc(dt: datetime | None) -> str | None:
@@ -408,6 +411,44 @@ class ToolAccessRule(Base):
             "tools": self.tool_list(),
             "note": self.note,
             "expires_at": _iso_utc(self.expires_at),
+            "created_at": format_datetime(self.created_at),
+            "created_by": self.created_by,
+            "updated_at": format_datetime(self.updated_at),
+        }
+
+
+class ToolQuota(Base):
+    """How many calls a subject may make to some tools of one server (#43), per minute, per day or both.
+
+    The limit is over the listed tools together ("*" = every tool of the server). A group is expanded to its members
+    and "everyone" to each caller: each has the whole limit. A call needs room in every quota that matches it."""
+    __tablename__ = "tool_quotas"
+
+    id = Column(Uuid, primary_key=True, default=uuid.uuid4)
+    service_id = Column(Uuid, ForeignKey("services.id", ondelete="CASCADE"), nullable=False, index=True)
+    subject_kind = Column(String(8), nullable=False)
+    # as in ToolAccessRule; empty for "everyone"
+    subject_id = Column(String(CLIENT_ID_LENGTH), nullable=False, index=True)
+    tools = Column(Text, nullable=False, default="[]")  # JSON list of tool names, or ["*"]
+    per_minute = Column(Integer, nullable=True)
+    per_day = Column(Integer, nullable=True)
+    note = Column(String(256), nullable=True)
+    created_at = Column(DateTime, default=local_now, nullable=False)
+    created_by = Column(String(256), nullable=True)
+    updated_at = Column(DateTime, default=local_now, onupdate=local_now, nullable=False)
+
+    def tool_list(self) -> list:
+        return _json_list(self.tools)
+
+    def to_dict(self) -> dict:
+        return {
+            "id": str(self.id),
+            "service_id": str(self.service_id),
+            "subject": {"kind": self.subject_kind, "id": self.subject_id or None},
+            "tools": self.tool_list(),
+            "per_minute": self.per_minute,
+            "per_day": self.per_day,
+            "note": self.note,
             "created_at": format_datetime(self.created_at),
             "created_by": self.created_by,
             "updated_at": format_datetime(self.updated_at),

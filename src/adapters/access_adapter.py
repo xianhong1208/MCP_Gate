@@ -12,10 +12,10 @@ from typing import Optional
 
 from db.crud import (
     AdminUserCRUD, MCPToolCRUD, OAuthClientCRUD, OAuthScopeCRUD, OAuthTokenCRUD, ServiceScopeCRUD,
-    ToolAccessRuleCRUD, ToolScopeCRUD, UserGroupCRUD, normalize_audience,
+    ToolAccessRuleCRUD, ToolQuotaCRUD, ToolScopeCRUD, UserGroupCRUD, normalize_audience,
 )
 from db.models import (
-    RULE_EFFECTS, RULE_ONLY, SUBJECT_CLIENT, SUBJECT_GROUP, SUBJECT_KINDS, SUBJECT_PAT, SUBJECT_USER,
+    RULE_DENY, RULE_EFFECTS, RULE_ONLY, SUBJECT_CLIENT, SUBJECT_GROUP, SUBJECT_KINDS, SUBJECT_PAT, SUBJECT_USER,
     TOOL_STATE_APPROVED, UNSCOPED_MODES, utc_now,
 )
 from src.adapters.exceptions import ConflictError, NotFoundError, ValidationFailedError
@@ -130,7 +130,7 @@ class ToolAccessAdapter:
         return rule
 
     @staticmethod
-    def _subject(db, service, kind: str, subject_id: str) -> str:
+    def check_subject(db, service, kind: str, subject_id: str) -> str:
         """Check the subject exists (and, for a personal access token, that it was issued for this server); return
         the id as stored (user and group ids in canonical UUID form)."""
         if kind not in SUBJECT_KINDS:
@@ -163,7 +163,7 @@ class ToolAccessAdapter:
         return canonical
 
     @staticmethod
-    def _tools(db, service, effect: str, tools) -> list:
+    def check_tools(db, service, tools, effect: str = RULE_DENY) -> list:
         names = list(dict.fromkeys(t.strip() for t in (tools or []) if isinstance(t, str) and t.strip()))
         if not names:
             raise ValidationFailedError(code="access.no_tools", fallback="A rule must name at least one tool, or '*'")
@@ -196,8 +196,8 @@ class ToolAccessAdapter:
         return {
             "effect": effect,
             "subject_kind": subject_kind,
-            "subject_id": cls._subject(db, service, subject_kind, subject_id),
-            "tools": cls._json(cls._tools(db, service, effect, tools)),
+            "subject_id": cls.check_subject(db, service, subject_kind, subject_id),
+            "tools": cls._json(cls.check_tools(db, service, tools, effect)),
             "note": (note or "").strip() or None,
             "expires_at": expires,
         }
@@ -337,12 +337,12 @@ class ToolAccessAdapter:
             claims = {"scope": ""}
             if client_id:
                 # A client on its own is a client_credentials token: its sub is the client id
-                claims["client_id"] = claims["sub"] = ids["client"] = cls._subject(db, service, SUBJECT_CLIENT,
+                claims["client_id"] = claims["sub"] = ids["client"] = cls.check_subject(db, service, SUBJECT_CLIENT,
                                                                                     client_id)
             if user_id:
-                claims["sub"] = ids["user"] = cls._subject(db, service, SUBJECT_USER, user_id)
+                claims["sub"] = ids["user"] = cls.check_subject(db, service, SUBJECT_USER, user_id)
             if group_id:
-                gid = ids["group"] = cls._subject(db, service, SUBJECT_GROUP, group_id)
+                gid = ids["group"] = cls.check_subject(db, service, SUBJECT_GROUP, group_id)
                 claims["sub"] = WHAT_IF_MEMBER_PREFIX + gid
                 extra_members = {gid: [claims["sub"]]}
         base = claims["scope"].split()
@@ -441,6 +441,10 @@ class UserGroupAdapter:
         if using:
             raise ConflictError(code="groups.in_use", params={"rules": len(using)},
                                 fallback=f"{len(using)} access rule(s) name this group; delete them first")
+        quotas = ToolQuotaCRUD.list_for_subject(db, SUBJECT_GROUP, str(group.id))
+        if quotas:
+            raise ConflictError(code="groups.in_use_by_quotas", params={"quotas": len(quotas)},
+                                fallback=f"{len(quotas)} quota(s) name this group; delete them first")
         info = {"name": group.name, "members": len(group.members)}
         UserGroupCRUD.delete(db, group)
         return info
@@ -456,11 +460,17 @@ class UserGroupAdapter:
         if any(m.user_id == user.id for m in group.members):
             return group, user, False
         # every server with a rule naming this group receives one more rule per such rule
+        from src.adapters.quota_adapter import ToolQuotaAdapter
         from src.adapters.service_adapter import ServiceAdapter
         for service_id in sorted({str(r.service_id) for r in cls.rules_using(db, group.id)}):
             service = ServiceAdapter.get_by_id(db, service_id)
             if service is not None:
                 ToolAccessAdapter.check_limits(db, service, extra_member=(str(group.id), str(user.id)))
+        for service_id in sorted({str(q.service_id) for q in
+                                  ToolQuotaCRUD.list_for_subject(db, SUBJECT_GROUP, str(group.id))}):
+            service = ServiceAdapter.get_by_id(db, service_id)
+            if service is not None:
+                ToolQuotaAdapter.check_limit(db, service, joining=str(group.id))
         added = UserGroupCRUD.add_member(db, group, user.id, actor)
         return cls.get_existing(db, group.id), user, added
 
