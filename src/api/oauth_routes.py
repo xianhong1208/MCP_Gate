@@ -31,6 +31,7 @@ from starlette.concurrency import run_in_threadpool
 
 from db import get_db
 from db.models import AdminUser
+from src import telemetry
 from src.audit import ActorType, AuditAction, AuditService, AuditStatus, ResourceType, record_oauth_event
 from src.identity import get_current_user
 from src.logging import get_logger
@@ -312,10 +313,12 @@ def _token(request: Request, db: Session, form: dict) -> JSONResponse:
                                                   resource=form.get("resource"), ip=ip)
         else:
             raise OAuthError("unsupported_grant_type", f"unsupported grant_type: {grant_type}")
+        telemetry.token_request(grant_type)
         return JSONResponse(content=body, headers=NO_STORE)
     except OAuthError as e:
         db.rollback()
         logger.warning(f"/oauth/token {e.error}: {e.description}")
+        telemetry.token_request(form.get("grant_type"), e.error)
         return _error_json(e)
 
 
