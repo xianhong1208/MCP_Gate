@@ -1869,6 +1869,21 @@
     "emptyHint": "server 啟用 examples/mcp_gate_hooks.py 的 MCPGateToolAudit 後,呼叫就會出現在這裡。",
     "loadFailed": "載入工具呼叫失敗",
     "exportFailed": "匯出工具呼叫失敗",
-    "exported": "已匯出 {{n}} 筆工具呼叫"
+    "exported": "已匯出 {{n}} 筆工具呼叫",
+    "views": {
+      "calls": "呼叫紀錄",
+      "tools": "依工具統計"
+    },
+    "stats": {
+      "calls": "呼叫次數",
+      "errorRate": "錯誤率",
+      "median": "中位數",
+      "p95": "第 95 百分位",
+      "errors": "{{n}} 次錯誤",
+      "errorRateNote": "實際執行到工具的呼叫中,發生錯誤的比例",
+      "latencyNote": "實際執行到工具的呼叫耗時",
+      "note": "錯誤率與耗時只計算實際執行到工具的呼叫:成功、錯誤與已取消。呼叫不存在的工具不列入。",
+      "truncated": "只顯示 {{total}} 個工具中呼叫次數最多的 {{shown}} 個。"
+    }
   }
 }

@@ -364,6 +364,10 @@ export const toolCallsApi = {
       service_id: serviceId, tool, outcome, caller, hours, page, page_size: pageSize,
     })}`)
   },
+  /** Error rate and latency per tool */
+  async stats({ serviceId, tool, caller, hours } = {}) {
+    return request(`/api/tool-calls/stats${qs({ service_id: serviceId, tool, caller, hours })}`)
+  },
 }
 
 // ==================== System ====================

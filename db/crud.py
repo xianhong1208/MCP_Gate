@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import json
 import uuid
+from array import array
 from datetime import datetime, timedelta
 from typing import List, Optional
 
-from sqlalchemy import func, or_
+from sqlalchemy import String, case, func, or_, type_coerce
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
@@ -610,11 +611,9 @@ class ToolCallCRUD:
         return len(new)
 
     @staticmethod
-    def search(db: Session, *, service_id=None, tool: Optional[str] = None, outcome: Optional[str] = None,
-               caller: Optional[str] = None, since: Optional[datetime] = None, limit: int = 50, offset: int = 0):
-        """([(call, server name, user email)], total), newest first."""
-        users = {}  # a user's token has the user id as its sub; a client's own token has the client_id
-        q = db.query(ToolCall)
+    def _matching(db: Session, q, *, service_id=None, tool: Optional[str] = None, outcome: Optional[str] = None,
+                  caller: Optional[str] = None, since: Optional[datetime] = None):
+        """``q``, a query on ToolCall, with the console's filters."""
         if service_id:
             q = q.filter(ToolCall.service_id == service_id)
         if tool:
@@ -629,6 +628,13 @@ class ToolCallCRUD:
             q = q.filter(or_(ToolCall.sub.in_([str(user_id) for (user_id,) in named]),
                              *(column.icontains(caller, autoescape=True) for column in
                                (ToolCall.client_name, ToolCall.client_id, ToolCall.token_label))))
+        return q
+
+    @staticmethod
+    def search(db: Session, *, limit: int = 50, offset: int = 0, **filters):
+        """([(call, server name, user email)], total), newest first."""
+        users = {}  # a user's token has the user id as its sub; a client's own token has the client_id
+        q = ToolCallCRUD._matching(db, db.query(ToolCall), **filters)
         total = q.count()
         rows = (q.add_columns(Service.name).outerjoin(Service, ToolCall.service_id == Service.id)
                 .order_by(ToolCall.started_at.desc(), ToolCall.id).offset(offset).limit(limit).all())
@@ -637,6 +643,37 @@ class ToolCallCRUD:
             users = {str(i): email for i, email in
                      db.query(AdminUser.id, AdminUser.email).filter(AdminUser.id.in_(ids))}
         return [(call, name, users.get(call.sub)) for call, name in rows], total
+
+    @staticmethod
+    def stats_by_tool(db: Session, *, limit: int, **filters):
+        """([dict per server and tool], total), most called first: calls per outcome, median and 95th percentile (ms).
+
+        Unknown tools are left out: the caller made up the name. The percentiles are nearest-rank, over the calls that
+        reached the tool; a cancelled one counts, or a tool that always times out would look fine.
+        Counted here in one pass: grouping and ranking in SQL took SQLite about twice as long."""
+        q = ToolCallCRUD._matching(db, db.query(
+            type_coerce(ToolCall.service_id, String), ToolCall.tool_name, ToolCall.outcome, ToolCall.duration_ms,
+            case((ToolCall.service_id.is_(None), ToolCall.audience))), **filters)  # tells deleted servers apart
+        tools: dict = {}
+        for service_id, name, outcome, duration, audience in q.filter(ToolCall.outcome != "not_found").yield_per(10000):
+            key = (service_id, audience, name)
+            if key not in tools:
+                tools[key] = ({"ok": 0, "error": 0, "invalid_arguments": 0, "cancelled": 0, "denied": 0}, array("q"))
+            counts, durations = tools[key]
+            counts[outcome] += 1
+            if duration is not None and outcome in ("ok", "error", "cancelled"):
+                durations.append(duration)
+        top = sorted(tools.items(), key=lambda item: (-sum(item[1][0].values()), item[0][2], str(item[0])))[:limit]
+        ids = {uuid.UUID(str(key[0])) for key, _ in top if key[0]}
+        names = dict(db.query(Service.id, Service.name).filter(Service.id.in_(ids)).all()) if ids else {}
+        rows = []
+        for (service_id, audience, name), (counts, durations) in top:
+            service_id = uuid.UUID(str(service_id)) if service_id else None
+            ranked, n = sorted(durations), len(durations)
+            p50, p95 = (ranked[(n * p + 99) // 100 - 1] if n else None for p in (50, 95))
+            rows.append({"service_id": service_id, "service_name": names.get(service_id), "audience": audience,
+                         "tool_name": name, "calls": sum(counts.values()), **counts, "p50_ms": p50, "p95_ms": p95})
+        return rows, len(tools)
 
     @staticmethod
     def delete_older_than(db: Session, cutoff: datetime) -> int:

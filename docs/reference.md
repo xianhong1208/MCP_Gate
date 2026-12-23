@@ -325,6 +325,12 @@ mcp.run(transport="http", middleware=[Middleware(MCPGateScopeGate, pinning=pinni
 
 In the console, **Tool Calls** lists the reported calls, newest first: the last 7 days by default, filtered by server, tool, caller (email, client or token label), outcome and period, with a CSV export of up to 10,000 calls. A server's page links to its own calls. `GET /api/tool-calls` (console session) takes the same filters: `service_id`, `tool`, `caller`, `outcome`, `hours`, `page`, `page_size`.
 
+The **By tool** view shows each tool's calls, error rate, median and 95th percentile duration. `GET /api/tool-calls/stats` returns the same numbers, for the 500 most called tools, with the filters `service_id`, `tool`, `caller` and `hours`.
+
+- Error rate and duration count the calls that reached the tool: `ok`, `error` and `cancelled`. A cancelled call counts because it is often a timeout. `invalid_arguments` and `denied` have their own columns.
+- `not_found` is left out, because the caller made up the tool name.
+- Percentiles are nearest-rank: the duration of a real call, not an average of two.
+
 For other implementations: `POST /oauth/calls` (form-encoded, authenticated like `/oauth/revoked`; `tool_call_report_endpoint` in the metadata) takes `calls`, a JSON array of at most 500 objects, body up to 1 MiB:
 
 | Field | Content |
@@ -367,7 +373,7 @@ Each server's page has a **Connect a client** panel (also reached from the plug 
 | **Tokens · Issue Token** | Every token issued by MCP Gate — OAuth grants and PATs — with revoke, expiry and last-use information. |
 | **OAuth Clients** | Dynamically registered, metadata-document and trusted clients: approve, revoke, delete; scope registry; signing-key rotation. |
 | **Marketplace** | Deploy MCP servers from the catalog or bring your own `{command, args, env}`. |
-| **Tool Calls** | Who called which tool on your servers, how it ended and how long it took. |
+| **Tool Calls** | Who called which tool on your servers, how it ended and how long it took; error rate and latency per tool. |
 | **Audit Logs** | Who did what, when, and from where. |
 
 Sign in with email and password, or with GitHub / Google once configured. The console is single-tenant by design: whoever signs in is the administrator.
