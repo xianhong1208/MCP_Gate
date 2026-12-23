@@ -12,6 +12,8 @@ configured (MCP_GATE_CLIENT_ID / MCP_GATE_CLIENT_SECRET):
 - The same middleware applies the server's tool access rules to each token: a tool denied to the caller (or
   outside its "only these tools" rule) is hidden; a tool that needs a scope the token lacks is listed, and calling
   it fails with an error naming the scope. Rules set in the console reach the server within one poll.
+- It also enforces the server's quotas (calls per minute and per day); a call over a limit fails with an error that
+  says when to try again.
 - MCPGateToolAudit reports every tool call (tool, caller, outcome, duration; never arguments or results) in the
   background. Set MCP_GATE_CALLS_SPOOL to a file path to keep unsent calls across a restart.
 - MCPGateScopeGate turns that refusal into a real HTTP 403 `insufficient_scope` challenge (step-up), so a client

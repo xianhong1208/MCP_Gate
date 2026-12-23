@@ -292,6 +292,14 @@ A quota limits how many calls a subject may make to some of a server's tools, pe
 - **API** (console session, audited): `GET/POST /api/services/{id}/quotas` and `PUT/DELETE /api/services/{id}/quotas/{quota_id}` with `{"subject": {"kind", "id"}, "tools": [...], "per_minute", "per_day", "note"}`. A server receives at most 2,000 quotas; a group's counts once per member. A group with a quota cannot be deleted.
 - **Feed.** With `quotas1` in `features`, `POST /oauth/policy` adds `quotas_version` (1) and `quotas`, with groups expanded to their members. `quota_usage` holds `day_start` and `day_end` (unix) and `used`: `{quota id: {caller: calls}}` for the daily limits. The caller is the `jti`, the `client_id` or the `sub`. Usage is not part of the `etag` and also comes with an `unchanged` answer.
 
+**On the server.** `MCPGateToolPinning` counts and refuses; it needs no extra setting. Run `MCPGateToolAudit` with it.
+
+- A call over a limit fails with a tool error such as `Quota reached for tool 'search': 100 calls per day. Try again in 5 h 12 min.` The audit records it as `denied` with the reason `quota_exceeded`.
+- **Per minute** means the last 60 seconds of one server process. With three processes, up to three times the limit can pass.
+- **Per day** is MCP Gate's count for all processes plus this process's calls that MCP Gate may not have yet. Processes learn of each other's calls after the report (10 seconds) and the poll (15 seconds), so together they can pass the limit by what they run in that time.
+- Without `MCPGateToolAudit` each process counts its day alone, and a restart starts it at zero. A restart while MCP Gate is away also starts at zero; the limits themselves are in the cache file.
+- A hooks file from 1.6 or older enforces no quota.
+
 
 ### Step-up
 

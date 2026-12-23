@@ -292,6 +292,14 @@ MCP Gate 自己的測試會拿 `examples/mcp_gate_hooks.py` 跑這兩份向量�
 - **API**(需要管理台 session,會寫入稽核):`GET/POST /api/services/{id}/quotas` 與 `PUT/DELETE /api/services/{id}/quotas/{quota_id}`,內容為 `{"subject": {"kind", "id"}, "tools": [...], "per_minute", "per_day", "note"}`。一台 server 最多收到 2,000 個配額,群組的配額依成員數計算。還有配額的群組不能刪除。
 - **Feed。** `features` 帶有 `quotas1` 時,`POST /oauth/policy` 會多回傳 `quotas_version`(1)與 `quotas`,其中群組已展開為成員。`quota_usage` 包含 `day_start`、`day_end`(unix 時間)與 `used`:`{配額 id: {呼叫者: 次數}}`,只列每日額度。呼叫者是 `jti`、`client_id` 或 `sub`。用量不計入 `etag`,回應為 `unchanged` 時也會附上。
 
+**在 server 上。** 計數與拒絕由 `MCPGateToolPinning` 負責,不需要額外設定。請同時使用 `MCPGateToolAudit`。
+
+- 超過額度的呼叫會得到 tool error,例如 `Quota reached for tool 'search': 100 calls per day. Try again in 5 h 12 min.`。稽核記錄為 `denied`,原因是 `quota_exceeded`。
+- **每分鐘**指單一 server 程序最近 60 秒內的呼叫。開三個程序時,最多可能放行三倍的次數。
+- **每天**是 MCP Gate 統計的所有程序總數,加上本程序還沒確定送達 MCP Gate 的呼叫。程序之間要等回報(10 秒)與輪詢(15 秒)後才知道彼此的呼叫,所以合計可能超出這段時間內執行的次數。
+- 沒有 `MCPGateToolAudit` 時,每個程序各自計算當天次數,重新啟動後從零開始。MCP Gate 斷線期間重新啟動也會從零開始,但額度本身存在快取檔裡。
+- 1.6 或更舊的 hooks 檔不會執行任何配額。
+
 ### 追加授權
 
 *1.6。* token 缺少某個 tool 需要的 scope 時,這個 tool 仍會列出,但呼叫會收到 **HTTP 403** 與 `WWW-Authenticate: Bearer error="insufficient_scope", scope="<challenge>", resource_metadata="<protected resource metadata 網址>", error_description="<原因>"`(RFC 6750 §3.1,MCP 授權的追加授權 step-up)。支援追加授權的 client 會請使用者再授權一次、加上這個 scope,然後重試呼叫。MCP client 只在真正的 403 時才會重新授權,HTTP 200 裡的 tool 錯誤不會觸發。所以這個 403 必須由一個在 FastMCP 回應之前執行的 ASGI middleware 送出。
