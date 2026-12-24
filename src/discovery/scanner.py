@@ -242,11 +242,6 @@ def _is_bearer_challenge(www_authenticate: Optional[str]) -> bool:
     return bool(www_authenticate) and www_authenticate.strip().lower().startswith("bearer")
 
 
-def _resolve_validated_ip(host: str) -> str:
-    """The first of `_resolve_validated_ips`."""
-    return _resolve_validated_ips(host)[0]
-
-
 def _resolve_validated_ips(host: str) -> list[str]:
     """SSRF protection: resolve the host, validate every IP, and return the IPs, all safe to connect to, in the
     resolver's order and without repeats.
@@ -339,14 +334,14 @@ class MCPScanner:
         Returns:
             List of open ports
         """
-        # SSRF protection (AUDIT-1): resolve and validate once, then pin the connection to that IP
+        # SSRF protection (AUDIT-1): resolve and validate once, then pin the connections to those IPs
         # (prevents DNS rebinding). An unresolvable host has no open ports; a disallowed address still raises.
         try:
-            connect_host = _resolve_validated_ip(host)
+            addresses = _resolve_validated_ips(host)
         except ScannerResolveError as e:
             logger.warning(f"Port scan skipped: {e}")
             return []
-        tasks = [self._check_port(connect_host, port) for port in ports]
+        tasks = [self._check_port(addresses, port) for port in ports]
         results = await asyncio.gather(*tasks, return_exceptions=True)
 
         open_ports = []
@@ -356,23 +351,32 @@ class MCPScanner:
 
         return open_ports
 
-    async def _check_port(self, host: str, port: int) -> bool:
-        """Check whether a single port is open."""
+    async def _check_port(self, addresses: List[str], port: int) -> bool:
+        """Check whether a port is open on one of the host's addresses."""
         async with self._semaphore:
-            try:
-                # Open a TCP connection with asyncio
-                _, writer = await asyncio.wait_for(
-                    asyncio.open_connection(host, port),
-                    timeout=self.timeout
-                )
-                writer.close()
-                await writer.wait_closed()
-                return True
-            except (asyncio.TimeoutError, ConnectionRefusedError, OSError):
-                return False
-            except Exception as e:
-                logger.debug(f"Port scan error {host}:{port}: {e}")
-                return False
+            return any(await asyncio.gather(*(self._connects(a, port, self.timeout) for a in addresses)))
+
+    @staticmethod
+    async def _connects(address: str, port: int, timeout: float) -> bool:
+        try:
+            _, writer = await asyncio.wait_for(asyncio.open_connection(address, port), timeout=timeout)
+            writer.close()
+            await writer.wait_closed()
+            return True
+        except (asyncio.TimeoutError, OSError):
+            return False
+        except Exception as e:
+            logger.debug(f"Port check error {address}:{port}: {e}")
+            return False
+
+    async def _reachable_ip(self, host: str, port: int) -> str:
+        """The address to pin the connection to: the first of the host's validated addresses that takes a connection
+        (the last one is not tried here: its error is the caller's). Raises like _resolve_validated_ips."""
+        addresses = _resolve_validated_ips(host)
+        for address in addresses[:-1]:
+            if await self._connects(address, port, self.timeout / len(addresses)):
+                return address
+        return addresses[-1]
 
     async def _read_sse_message(self, response) -> Optional[Dict[str, Any]]:
         """Incrementally read the first JSON-RPC message from a **still-open** SSE stream and return it.
@@ -549,7 +553,7 @@ class MCPScanner:
         # DNS rebinding), and keep the original Host header so vhost routing is unaffected. A host that does
         # not resolve, or resolves to a blocked address, is reported as a failed check and never contacted.
         try:
-            connect_host = _resolve_validated_ip(host)
+            connect_host = await self._reachable_ip(host, port)
         except ScannerSSRFError as e:
             return MCPVerifyResult(success=False, error=str(e), response_time_ms=(time.time() - start_time) * 1000)
         url = build_mcp_url(protocol, connect_host, port, path)
@@ -695,7 +699,7 @@ class MCPScanner:
         # SSRF protection (AUDIT-1): resolve and validate once, pin the connection to that IP (prevents
         # DNS rebinding), and keep the original Host header so vhost routing is unaffected. ScannerSSRFError
         # (blocked address or unresolvable host) propagates so the caller can say why.
-        connect_host = _resolve_validated_ip(host)
+        connect_host = await self._reachable_ip(host, port)
         url = build_mcp_url(protocol, connect_host, port, path)
         headers = _base_headers(host, port, connect_host, auth_token)
 

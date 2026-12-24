@@ -91,7 +91,7 @@ def no_network(monkeypatch):
 
     def no_resolve(*args, **kwargs):
         raise AssertionError("an invalid target must be rejected before it is resolved")
-    monkeypatch.setattr(scanner_mod, "_resolve_validated_ip", no_resolve)
+    monkeypatch.setattr(scanner_mod, "_resolve_validated_ips", no_resolve)
 
 
 @pytest.mark.parametrize("protocol, path", [

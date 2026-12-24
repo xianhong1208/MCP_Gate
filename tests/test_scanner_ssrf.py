@@ -16,7 +16,7 @@ from src.discovery.scanner import (
     ScannerResolveError,
     ScannerSSRFError,
     ToolsListError,
-    _resolve_validated_ip,
+    _resolve_validated_ips,
 )
 
 
@@ -71,13 +71,13 @@ def test_unresolvable_host_fails_closed(monkeypatch):
         raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
     monkeypatch.setattr(socket, "getaddrinfo", gaierror)
     with pytest.raises(ScannerResolveError, match="could not be resolved"):
-        _resolve_validated_ip("rebind.example")
+        _resolve_validated_ips("rebind.example")
 
 
 def test_host_without_usable_address_fails_closed(monkeypatch):
     monkeypatch.setattr(socket, "getaddrinfo", _fake_getaddrinfo())
     with pytest.raises(ScannerResolveError, match="usable address"):
-        _resolve_validated_ip("empty.example")
+        _resolve_validated_ips("empty.example")
 
 
 class _NoSession:
@@ -108,7 +108,7 @@ async def test_unresolvable_host_is_never_contacted(monkeypatch):
 def test_metadata_and_reserved_addresses_are_blocked(monkeypatch, address):
     monkeypatch.setattr(socket, "getaddrinfo", _fake_getaddrinfo(address))
     with pytest.raises(ScannerSSRFError, match="disallowed address"):
-        _resolve_validated_ip("meta.example")
+        _resolve_validated_ips("meta.example")
 
 
 async def test_blocked_address_is_reported_by_verify(monkeypatch):
@@ -122,4 +122,4 @@ async def test_blocked_address_is_reported_by_verify(monkeypatch):
 def test_local_and_private_addresses_stay_allowed(monkeypatch, address):
     """Scanning local managed servers and intranet hosts is the scanner's job."""
     monkeypatch.setattr(socket, "getaddrinfo", _fake_getaddrinfo(address))
-    assert _resolve_validated_ip("svc.internal") == address
+    assert _resolve_validated_ips("svc.internal") == [address]
