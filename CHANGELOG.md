@@ -6,6 +6,7 @@ All notable changes to MCP Gate (formerly MCP Center) are documented here. The f
 
 ### Fixed
 - **Every address of a host name is tried** (#100). When a name had several addresses, MCP Gate connected to one of them and gave up if it did not answer. A working server could be shown as offline (port scan, health check, tool sync, *Inspect as*), and a client's metadata document or `jwks_uri` could not be fetched on a machine or container without IPv6. Now the next address is tried when a connection cannot be made, within the same time limit. As before, every address is checked first and one forbidden address refuses the name.
+- **A bring-your-own server that exits at start is reported as failed** (#102). With a mistyped package name or a missing API key, the Marketplace said "Deployed and started" and showed `running`, because the stdio bridge answers in place of a server that has exited. The deploy now fails at once and shows the server's own output, for example the npm 404 or the name of the missing key; the card shows it in a box that scrolls instead of one long paragraph. With the `mcp-runtime` image, the same failure used to take 300 seconds to show.
 
 ## [1.7.0] — 2026-12-24
 

@@ -21,7 +21,7 @@ import clsx from 'clsx'
 import { copyToClipboard } from '../utils/clipboard'
 
 import { marketplaceApi, managedApi, byoApi } from '../services/api'
-import { BYO_COMMANDS, parseMcpConfigJson, buildAgentConfig, byoEndpointPreview } from '../utils/mcpConfig'
+import { BYO_COMMANDS, parseMcpConfigJson, buildAgentConfig, byoEndpointPreview, splitLastError } from '../utils/mcpConfig'
 import { useToast } from '../contexts/ToastContext'
 import { useConfirm } from '../contexts/ConfirmContext'
 import {
@@ -192,6 +192,23 @@ function InstallModal({ stageText, entry, onClose, onInstalled }) {
   )
 }
 
+
+// ---------- Why a server failed ----------
+
+function LastError({ text }) {
+  const { reason, output } = splitLastError(text)
+  return (
+    <Alert tone="danger" className="mt-3 text-xs">
+      <p className="break-words">{reason}</p>
+      {output && (
+        // column-reverse starts the scroll at the end: the newest lines say why it failed
+        <div className="mt-2 flex max-h-60 flex-col-reverse overflow-y-auto" tabIndex={0}>
+          <pre className="whitespace-pre-wrap font-mono [overflow-wrap:anywhere] text-[11px] leading-relaxed">{output}</pre>
+        </div>
+      )}
+    </Alert>
+  )
+}
 
 // ---------- Connection Info Modal (after install success, or from Info button) ----------
 
@@ -417,9 +434,7 @@ function CatalogCard({ entry, process, canInstall, canControl, canDelete,
         )}
       </div>
 
-      {process?.last_error && (
-        <Alert tone="danger" className="mt-3 text-xs">{process.last_error}</Alert>
-      )}
+      {process?.last_error && <LastError text={process.last_error} />}
     </Card>
   )
 }

@@ -74,3 +74,9 @@ export function buildAgentConfig({ name, url, requiresAuth = false }) {
   if (requiresAuth) server.headers = { Authorization: `Bearer ${TOKEN_PLACEHOLDER}` }
   return { mcpServers: { [name]: server } }
 }
+
+/** Split a managed server's `last_error` into the reason and the output that follows its "--- last N log lines ---" line. */
+export function splitLastError(text) {
+  const [, reason, output] = /^([\s\S]*?)\n--- last \d+ log lines ---\n?([\s\S]*)$/.exec(text || '') || [null, text || '', '']
+  return { reason: reason.trim(), output: output.trim() }
+}

@@ -223,14 +223,147 @@ def test_probe_accepts_jsonrpc_error_and_rejects_silence():
                 conn.sendall(self.payload)
             self.sock.close()
 
-    srv = _Answer(b'HTTP/1.1 400 Bad Request\r\nContent-Length: 60\r\n\r\n'
-                  b'{"jsonrpc":"2.0","id":1,"error":{"code":-32600,"message":"x"}}')
+    error = b'{"jsonrpc":"2.0","id":1,"error":{"code":-32600,"message":"x"}}'
+    srv = _Answer(b"HTTP/1.1 400 Bad Request\r\nContent-Length: %d\r\n\r\n%s" % (len(error), error))
     srv.start()
     assert Orchestrator._probe_initialize(srv.port, "/mcp", 5)[0] is True
     srv = _Answer(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
     srv.start()
     ok, detail = Orchestrator._probe_initialize(srv.port, "/mcp", 5)
     assert ok is False and "502" in detail
+
+
+# What supergateway sends when the command behind it exits (4.5.0 and 3.4.3, recorded with a package that
+# does not exist and with a server that needs an API key).
+_SSE = (b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: keep-alive\r\n"
+        b"Transfer-Encoding: chunked\r\n\r\n")
+
+
+def _chunk(data):
+    return b"%x\r\n%s\r\n" % (len(data), data)
+
+
+def _event(message):
+    return _chunk(b"event: message\ndata: " + message + b"\n\n")
+
+
+_EXITED_4X = _SSE + _event(b'{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"MCP server process failed"}}')
+_EXITED_3X = _SSE + b"0\r\n\r\n"
+
+
+class _CannedServer(threading.Thread):
+    """Answers every request with the same parts, a moment apart, and holds the connection open afterwards
+    unless the last part ended the response."""
+
+    def __init__(self, parts, port=0):
+        super().__init__(daemon=True)
+        self.parts = parts
+        self.requests = 0
+        self._stop = threading.Event()
+        self.sock = socket.socket()
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.sock.bind(("127.0.0.1", port))
+        self.sock.listen(5)
+        self.sock.settimeout(0.1)
+        self.port = self.sock.getsockname()[1]
+        self.start()
+
+    def run(self):
+        while not self._stop.is_set():
+            try:
+                conn, _ = self.sock.accept()
+            except (socket.timeout, OSError):
+                continue
+            threading.Thread(target=self._answer, args=(conn,), daemon=True).start()
+
+    def _answer(self, conn):
+        with conn:
+            conn.settimeout(5)
+            try:
+                if b"initialize" not in conn.recv(65536) and b"initialize" not in conn.recv(65536):
+                    return                                         # the port check: connects and leaves
+                self.requests += 1
+                for part in self.parts:
+                    conn.sendall(part)
+                    self._stop.wait(0.05)
+                self._stop.wait(5)
+            except OSError:
+                pass
+
+    def close(self):
+        self._stop.set()
+        self.join(timeout=2)
+        self.sock.close()
+
+
+class CannedRuntime(FakeRuntime):
+    def __init__(self, parts):
+        super().__init__()
+        self.parts = parts
+        self.servers = []
+
+    def launch(self, request, progress):
+        self.calls.append(("launch", request))
+        self.running[request.name] = _CannedServer(self.parts, request.host_port)
+        self.servers.append(self.running[request.name])
+
+    def logs(self, name, tail=200):
+        return "npm error 404 Not Found"
+
+
+@pytest.mark.parametrize("answer", [_EXITED_4X, _EXITED_3X], ids=["supergateway-4", "supergateway-3"])
+def test_server_that_exits_behind_the_bridge_fails_the_deploy_at_once(owner_client, monkeypatch, db_session, answer):
+    rt = CannedRuntime([answer])
+    orch = _make_orchestrator(monkeypatch, rt, timeout=60)
+    try:
+        r = owner_client.post("/api/byo-mcp", json={"name": "gone", "command": "npx", "args": ["-y", "no-such"],
+                                                    "env_schema": []})
+        body = owner_client.post(f"/api/byo-mcp/{r.json()['id']}/deploy", json={"name": "gone"}).json()
+        proc = body["process"]
+        assert body["success"] is False
+        assert proc["actual_state"] == "failed" and proc["service_id"] is None
+        assert "exited" in proc["last_error"] and "npm error 404" in proc["last_error"]
+        assert rt.running == {} and proc["id"] not in orch._active
+        assert rt.servers[0].requests == 1                          # the failing command is not started again
+    finally:
+        rt.close_all()
+
+
+_RESULT = b'{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05"}}'
+
+
+@pytest.mark.parametrize("parts,bridged", [
+    ([_SSE + _event(_RESULT)], True),
+    ([_SSE, _event(b'{"jsonrpc":"2.0","method":"notifications/message","params":{}}'), _event(_RESULT)], True),
+    ([_SSE, _chunk(b"data: " + _RESULT[:20]), _chunk(_RESULT[20:] + b"\n\n")], True),
+    # a server without `initialize` (the 2026-07-28 revision) is alive all the same
+    ([_SSE + _event(b'{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"Method not found"}}')], True),
+    # nothing in front of the server: its own internal error comes from a running server
+    ([_EXITED_4X], False),
+], ids=["result", "notification-first", "split", "no-initialize", "direct-internal-error"])
+def test_probe_takes_an_answer_from_the_server_as_ready(parts, bridged):
+    srv = _CannedServer(parts)
+    try:
+        assert Orchestrator._probe_initialize(srv.port, "/mcp", 3, bridged)[0] is True
+    finally:
+        srv.close()
+
+
+def test_probe_does_not_take_a_notification_for_the_answer():
+    srv = _CannedServer([_SSE, _event(b'{"jsonrpc":"2.0","method":"notifications/message","params":{}}')])
+    try:
+        ok, detail = Orchestrator._probe_initialize(srv.port, "/mcp", 0.5, True)
+        assert ok is False and "timed out" in detail
+    finally:
+        srv.close()
+
+
+def test_direct_server_that_ends_the_stream_empty_is_asked_again():
+    srv = _CannedServer([_EXITED_3X])
+    try:
+        assert Orchestrator._probe_initialize(srv.port, "/mcp", 3)[0] is False
+    finally:
+        srv.close()
 
 
 def test_compose_last_error_keeps_the_newest_output():

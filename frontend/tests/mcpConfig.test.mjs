@@ -5,7 +5,7 @@
  * multi-path args, multiple servers, a single server object, invalid input, and unsupported commands.
  */
 import { readFileSync } from 'node:fs'
-import { parseMcpConfigJson, BYO_COMMANDS, BYO_MCP_PATH, byoEndpointPreview } from '../src/utils/mcpConfig.js'
+import { parseMcpConfigJson, BYO_COMMANDS, BYO_MCP_PATH, byoEndpointPreview, splitLastError } from '../src/utils/mcpConfig.js'
 let fail = 0
 const eq = (label, got, want) => {
   const ok = JSON.stringify(got) === JSON.stringify(want)
@@ -65,8 +65,14 @@ eq('byo path = STDIO_HTTP_PATH', BYO_MCP_PATH, runtimePy.match(/^STDIO_HTTP_PATH
 eq('byo preview', byoEndpointPreview(9100, 'auto'), '127.0.0.1:9100/mcp')
 eq('byo preview auto port', byoEndpointPreview('', 'auto'), '127.0.0.1:auto/mcp')
 
+// last_error of a failed server: the reason first, its output apart
+eq('last_error with output', splitLastError('It exited\n--- last 50 log lines ---\nline 1\nneeds API_KEY'),
+  { reason: 'It exited', output: 'line 1\nneeds API_KEY' })
+eq('last_error without output', splitLastError('Port 3100 is taken'), { reason: 'Port 3100 is taken', output: '' })
+eq('last_error with an empty output', splitLastError('It exited\n--- last 50 log lines ---\n'), { reason: 'It exited', output: '' })
+eq('no last_error', splitLastError(null), { reason: '', output: '' })
+
 console.log(fail === 0 ? '\nALL PASS' : `\n${fail} FAILED`)
-process.exit(fail ? 1 : 0)
 
 // ---- buildAgentConfig ----
 {
@@ -80,3 +86,4 @@ process.exit(fail ? 1 : 0)
   console.log('ok   buildAgentConfig')
 }
 
+process.exit(fail ? 1 : 0)

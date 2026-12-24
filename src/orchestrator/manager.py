@@ -26,7 +26,7 @@ Start flow (start):
      (127.0.0.1:<port> on the host; image/args/command/env from the catalog or definition)
   5. Wait for the port to listen, then for an MCP `initialize` to succeed on /mcp -- under Docker the
      port proxy accepts connections long before the server does (http 30s / stdio 300s in total, see
-     _START_TIMEOUT_*)
+     _START_TIMEOUT_*). A bridged server that exits instead fails the start at once
   6. Ask the runtime for the instance id (container id / pid)
   7. Auto-create the Service row (host=127.0.0.1, port=<port>,
      mcp_path=/mcp, requires_auth=false, source=managed)
@@ -55,6 +55,7 @@ Design trade-offs:
 
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import os
@@ -97,6 +98,9 @@ _START_TIMEOUT_STDIO = float(os.environ.get("MCP_START_TIMEOUT_STDIO", "300"))
 # How much of a failed instance's output is kept in last_error (the instance itself is removed).
 _FAILURE_LOG_LINES = 50
 _LAST_ERROR_MAX_CHARS = 4000
+
+_JSONRPC_INTERNAL_ERROR = -32603
+_SERVER_EXITED = "The server's process exited before it answered MCP initialize"
 
 logger = logging.getLogger(__name__)
 
@@ -430,7 +434,7 @@ class Orchestrator:
         # would then crash writing back to a connection it cannot find (observed in practice) -- so the probe
         # keeps the connection open until the deadline.
         progress.stage(pkey, "warming_up" if transport == "stdio" else "waiting_ready")
-        self._wait_ready(port, mcp_path, deadline)
+        self._wait_ready(port, mcp_path, deadline, bridged=(transport == "stdio"))
         logger.info(f"MCP initialize answered on port {port} for {process.name}")
 
         # Fetch the runtime's id for the instance (container id / pid)
@@ -564,8 +568,9 @@ class Orchestrator:
         self.runtime.remove(container_name)
 
     @classmethod
-    def _wait_ready(cls, port: int, path: str, deadline: float) -> None:
-        """Poll an MCP `initialize` until it gets a JSON-RPC answer, or raise OrchestratorError at the deadline."""
+    def _wait_ready(cls, port: int, path: str, deadline: float, bridged: bool = False) -> None:
+        """Poll an MCP `initialize` until it gets a JSON-RPC answer, or raise OrchestratorError: at the deadline,
+        or at once when a bridge says the server behind it has exited."""
         last = "no attempt"
         while True:
             remaining = deadline - time.monotonic()
@@ -573,18 +578,22 @@ class Orchestrator:
                 raise OrchestratorError(
                     f"MCP initialize on 127.0.0.1:{port}{path} did not succeed in time (last: {last})"
                 )
-            ok, last = cls._probe_initialize(port, path, remaining)
+            ok, last = cls._probe_initialize(port, path, remaining, bridged)
             if ok:
                 return
             time.sleep(max(0.0, min(0.5, deadline - time.monotonic())))
 
     @staticmethod
-    def _probe_initialize(port: int, path: str, timeout: float) -> Tuple[bool, str]:
+    def _probe_initialize(port: int, path: str, timeout: float, bridged: bool = False) -> Tuple[bool, str]:
         """Send one MCP `initialize` (JSON-RPC over Streamable HTTP) and wait up to ``timeout`` for the answer.
 
-        Returns (ready, detail). Ready means an HTTP response below 500 carrying a JSON-RPC envelope -- a
+        Returns (ready, detail). Ready means an HTTP response below 500 carrying a JSON-RPC answer -- a
         JSON-RPC error still proves an MCP server is answering. The connection is kept open while waiting
-        (see the stdio warm-up note in _finish_start)."""
+        (see the stdio warm-up note in _finish_start).
+
+        ``bridged``: supergateway is in front of the server and answers for it when its process exits, so that
+        answer proves nothing. 4.x sends an internal error (-32603); 3.x ends the 200 stream without an answer.
+        Both raise OrchestratorError: asking again would only start the same failing command again."""
         body = json.dumps({
             "jsonrpc": "2.0", "id": 1, "method": "initialize",
             "params": {
@@ -592,37 +601,43 @@ class Orchestrator:
                 "clientInfo": {"name": "mcp-gate-readiness", "version": "1.0.0"},
             },
         })
-        req = (
-            f"POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
-            f"Content-Type: application/json\r\n"
-            f"Accept: application/json, text/event-stream\r\n"
-            f"Content-Length: {len(body)}\r\n\r\n{body}"
-        ).encode()
         deadline = time.monotonic() + timeout
         buf = b""
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=min(10.0, max(timeout, 0.1)))
         try:
-            with socket.create_connection(("127.0.0.1", port), timeout=min(10.0, max(timeout, 0.1))) as sock:
-                sock.sendall(req)
-                while True:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        return False, "timed out waiting for the initialize response"
-                    sock.settimeout(min(30.0, remaining))
-                    try:
-                        chunk = sock.recv(4096)
-                    except socket.timeout:
-                        continue
-                    if not chunk:
-                        break
-                    buf += chunk
-                    status = _http_status(buf)
-                    if status is not None and status < 500 and b'"jsonrpc"' in buf:
-                        return True, f"HTTP {status}"
+            conn.connect()
+            sock = conn.sock
+            sock.settimeout(max(timeout, 0.1))
+            conn.request("POST", path, body=body, headers={
+                "Content-Type": "application/json", "Accept": "application/json, text/event-stream",
+            })
+            response = conn.getresponse()
+            status = response.status
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False, "timed out waiting for the initialize response"
+                sock.settimeout(remaining)
+                chunk = response.read1(65536)
+                buf += chunk
+                answer = _jsonrpc_answer(buf) if status < 500 else None
+                if answer is not None:
+                    error = answer.get("error")
+                    if bridged and isinstance(error, dict) and error.get("code") == _JSONRPC_INTERNAL_ERROR:
+                        raise OrchestratorError(f"{_SERVER_EXITED}: {error.get('message')}")
+                    return True, f"HTTP {status}"
+                if not chunk or response.isclosed():
+                    break
+        except socket.timeout:
+            return False, "timed out waiting for the initialize response"
+        except http.client.HTTPException as e:
+            return False, f"connection closed without an HTTP response ({type(e).__name__})"
         except OSError as e:
             return False, f"{type(e).__name__}: {e}"
-        status = _http_status(buf)
-        if status is None:
-            return False, "connection closed without an HTTP response"
+        finally:
+            conn.close()
+        if bridged and status == 200:
+            raise OrchestratorError(_SERVER_EXITED)
         return False, f"HTTP {status} without a JSON-RPC answer"
 
     def _stop_locked(self, db: Session, process_id: str) -> ManagedMcpProcess:
@@ -720,15 +735,18 @@ class Orchestrator:
         return svc.id
 
 
-def _http_status(buf: bytes) -> Optional[int]:
-    """Status code of a raw HTTP response once its status line has arrived."""
-    if not buf.startswith(b"HTTP/") or b"\r\n" not in buf:
-        return None
-    parts = buf.split(b"\r\n", 1)[0].split()
-    try:
-        return int(parts[1])
-    except (IndexError, ValueError):
-        return None
+def _jsonrpc_answer(body: bytes) -> Optional[dict]:
+    """The JSON-RPC response in a (possibly unfinished) JSON or SSE body, or None while there is none.
+    Notifications and requests the server sends first are not answers."""
+    text = body.decode("utf-8", errors="replace")
+    for part in [text] + [line[len("data:"):] for line in text.split("\n") if line.startswith("data:")]:
+        try:
+            message = json.loads(part)
+        except ValueError:
+            continue
+        if isinstance(message, dict) and "jsonrpc" in message and ("result" in message or "error" in message):
+            return message
+    return None
 
 
 def _compose_last_error(reason: str, logs: str) -> str:
