@@ -58,3 +58,4 @@ MCP Gate 會在同一個管理台管兩種 server:
 - **GitHub 與 Google 登入在真實 OAuth app 上驗證**(#1)。
 - **REST → MCP:** 把現有的 REST API 包成 MCP server(#51)。
 - **不給網路的 server:** MCP Gate 啟動的容器可以不連網,或只能連到允許的主機(#118)。
+- **以 Docker 映像發布的 server:** 市集的 registry 搜尋也能部署映像;1.8 只列 npm 與 PyPI 套件(#122)。

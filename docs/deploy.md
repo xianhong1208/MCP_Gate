@@ -189,7 +189,7 @@ An update to a dependency alone is not reported: dependencies move with the date
 
 Every container that MCP Gate starts, from the catalog or bring-your-own, may use at most 2 GB of memory (swap included), 1 CPU and 512 processes and threads. It has no Linux capabilities and cannot gain privileges.
 
-Give a server more, or less, with the gauge button on its Marketplace card (`PUT /api/managed/{id}/limits` with `{"memory_mb": 4096, "cpus": 2, "pids": 1000}`); a running server restarts. Limits can be raised but not switched off. They belong to the deployed server: after an uninstall and a new deploy it has the defaults again. A server that reaches its memory limit is stopped by the kernel, and the first line of its log says so.
+Give a server more, or less, with the gauge button on its Marketplace card (`PUT /api/managed/{id}/limits` with `{"memory_mb": 4096, "cpus": 2, "pids": 1000}`); a running server restarts. Limits can be raised but not switched off. They belong to the deployed server: after an uninstall and a new deploy it has the defaults again. A server that reaches its memory limit is stopped by the kernel, and the first line of its log says so. Leave at least 512 MB for a server started with `npx`: npm, the bridge and a small server used about 220 MB together in our test.
 
 A catalog entry can set its own values in `docker.args` (`--memory`, `--cpus`, `--pids-limit`). An image that needs a capability, for example one that changes the owner of files when it starts as root, does not run.
 

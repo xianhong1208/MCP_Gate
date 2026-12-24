@@ -72,13 +72,24 @@ def test_a_limited_container_runs_a_real_server(docker_gate, command, args):
 def test_reaching_the_memory_limit_is_in_the_logs(docker_gate):
     client, rt = docker_gate
     _, process = _deploy(client, "hog", "npx", ["-y", "@modelcontextprotocol/server-memory"])
-    client.put(f"/api/managed/{process['id']}/limits", json={"memory_mb": 256, "cpus": 1, "pids": 200})
+    # npx, the bridge and the server need about 220 MB together at the start: 256 MB was enough on some runs only
+    r = client.put(f"/api/managed/{process['id']}/limits", json={"memory_mb": 512, "cpus": 1, "pids": 200})
+    assert r.status_code == 200, r.text
     c = _container(rt, process["id"])
     c.exec_run(["python3", "-c", "x = bytearray(600 * 1024 ** 2)"])
     deadline = time.monotonic() + 30
     while "memory limit" not in (logs := client.get(f"/api/managed/{process['id']}/logs").json()["logs"]):
         assert time.monotonic() < deadline, logs[:300]
         time.sleep(0.5)
+
+
+def test_a_start_with_too_little_memory_says_so(docker_gate):
+    client, _ = docker_gate
+    _, process = _deploy(client, "small", "npx", ["-y", "@modelcontextprotocol/server-memory"])
+    r = client.put(f"/api/managed/{process['id']}/limits", json={"memory_mb": 128, "cpus": 1, "pids": 200})
+    assert r.status_code == 500, r.text
+    after = client.get(f"/api/managed/{process['id']}").json()
+    assert after["actual_state"] == "failed" and "memory limit" in after["last_error"], after["last_error"]
 
 
 def test_upgrade_and_back_in_a_container(docker_gate, db_session):

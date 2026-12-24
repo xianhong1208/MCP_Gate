@@ -21,6 +21,7 @@ All notable changes to MCP Gate (formerly MCP Center) are documented here. The f
 
 ### Fixed
 - On a narrow screen a notification no longer runs off the left edge (#47).
+- When a server failed to start and its log was long, the error left out the line that says how it ended, for example that it ran out of memory.
 
 ## [1.7.2] — 2026-12-24
 
