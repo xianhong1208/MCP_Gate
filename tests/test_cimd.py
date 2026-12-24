@@ -436,7 +436,7 @@ def test_loopback_override_only_when_the_issuer_is_on_loopback(owner_client, ser
     r = _authorize(owner_client)  # issuer http://testserver: not a loopback deployment
     assert r.status_code == 400 and "this machine" in r.json()["error_description"]
     monkeypatch.setattr(Config.get_oauth_config(), "issuer", "http://localhost:4568")
-    assert client_metadata._pinned_address(CID) == "127.0.0.1"
+    assert client_metadata._pinned_addresses(CID) == ["127.0.0.1"]
 
 
 def test_fetch_connects_to_the_checked_address(monkeypatch):
@@ -450,7 +450,7 @@ def test_fetch_connects_to_the_checked_address(monkeypatch):
 
     monkeypatch.setattr(client_metadata, "_make_client",
                         lambda timeout: httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=False))
-    resp = client_metadata._http_get(CID, PUBLIC_IP, timeout=5, max_bytes=5120)
+    resp = client_metadata._http_get(CID, PUBLIC_IP, timeout=httpx.Timeout(5), max_bytes=5120)
     assert resp.status_code == 302 and len(seen) == 1
     req = seen[0]
     assert req.url.host == PUBLIC_IP and req.url.path == "/oauth/metadata.json"
@@ -475,7 +475,7 @@ def test_body_is_capped_while_streaming(monkeypatch):
     monkeypatch.setattr(client_metadata, "_make_client",
                         lambda timeout: httpx.Client(transport=httpx.MockTransport(handler)))
     with pytest.raises(client_metadata._TooLarge):
-        client_metadata._http_get(CID, PUBLIC_IP, timeout=5, max_bytes=5120)
+        client_metadata._http_get(CID, PUBLIC_IP, timeout=httpx.Timeout(5), max_bytes=5120)
 
 
 def test_declared_oversized_body_is_refused_up_front(monkeypatch):
@@ -486,7 +486,7 @@ def test_declared_oversized_body_is_refused_up_front(monkeypatch):
     monkeypatch.setattr(client_metadata, "_make_client",
                         lambda timeout: httpx.Client(transport=httpx.MockTransport(handler)))
     with pytest.raises(client_metadata._TooLarge):
-        client_metadata._http_get(CID, PUBLIC_IP, timeout=5, max_bytes=5120)
+        client_metadata._http_get(CID, PUBLIC_IP, timeout=httpx.Timeout(5), max_bytes=5120)
 
 
 def test_slow_body_hits_the_overall_deadline(monkeypatch):
@@ -501,7 +501,7 @@ def test_slow_body_hits_the_overall_deadline(monkeypatch):
     monkeypatch.setattr(client_metadata, "_make_client",
                         lambda timeout: httpx.Client(transport=httpx.MockTransport(handler)))
     with pytest.raises(httpx.ReadTimeout):
-        client_metadata._http_get(CID, PUBLIC_IP, timeout=0.1, max_bytes=5120)
+        client_metadata._http_get(CID, PUBLIC_IP, timeout=httpx.Timeout(0.1), max_bytes=5120)
 
 
 # ---------------------------------------------------------------------------
