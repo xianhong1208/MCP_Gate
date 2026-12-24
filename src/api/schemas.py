@@ -430,6 +430,13 @@ class ByoDeployRequest(BaseModel):
     auto_start: bool = True
 
 
+class ServerLimits(BaseModel):
+    """What the server's container may use at most. Docker only: the process runtime cannot limit anything."""
+    memory_mb: int = Field(ge=64, le=1_048_576)
+    cpus: float = Field(ge=0.1, le=1024)
+    pids: int = Field(ge=32, le=1_000_000)      # processes and threads
+
+
 class ManagedProcessInfo(BaseModel):
     id: str
     name: str
@@ -449,6 +456,7 @@ class ManagedProcessInfo(BaseModel):
     created_at: Optional[str] = None
     updated_at: Optional[str] = None
     connection_url: Optional[str] = None
+    limits: dict                        # as ServerLimits; a catalog entry's own may be outside its ranges
 
 
 class ManagedProgressItem(BaseModel):

@@ -1059,6 +1059,23 @@
       "imageInstalledSuccess": "已安裝 {{name}} 的 image",
       "imageInstallFailed": "image 安裝失敗"
     },
+    "limits": {
+      "title": "{{name}} 的資源上限",
+      "hint": "這台 server 的容器最多能用多少資源。用到記憶體上限時會被停止,Log 會寫明原因。",
+      "memory_mb": "記憶體(MB)",
+      "cpus": "CPU 數",
+      "pids": "行程與執行緒數",
+      "range": "{{min}} 到 {{max}}",
+      "defaults": "預設值",
+      "save": "儲存",
+      "saveRestart": "儲存並重新啟動",
+      "restarts": "server 會重新啟動來套用,完成前的呼叫會失敗。",
+      "saved": "已變更 {{name}} 的資源上限",
+      "failed": "無法變更資源上限",
+      "button": "變更資源上限",
+      "processTitle": "server 沒有隔離",
+      "processText": "MCP Gate 目前不透過 Docker 執行 server(MCP_RUNTIME=process)。在這裡啟動的 server 會用 MCP Gate 自己的帳號執行,沒有資源上限,也讀得到 MCP Gate 的資料庫與金鑰。請只部署你像信任 MCP Gate 一樣信任的 server。"
+    },
     "version": {
       "check": "立即檢查新版",
       "published": "{{ago}}發布",
@@ -1361,6 +1378,8 @@
       "process_not_found": "找不到 Managed 程序",
       "start_failed": "啟動失敗:{{reason}}",
       "stop_failed": "停止失敗:{{reason}}",
+      "limits_restart_failed": "限制已變更,但 server 無法重新啟動:{{reason}}",
+      "limits_need_docker": "限制需要 Docker。沒有 Docker 時,server 是本機行程,MCP Gate 無法限制它",
       "env_updated_restart_failed": "環境變數已更新,但重新啟動失敗:{{reason}}",
       "image_load_failed": "載入 image 失敗:{{reason}}",
       "image_not_installed": "image「{{image}}」尚未安裝,請先在市集按「安裝」",

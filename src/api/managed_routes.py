@@ -10,6 +10,7 @@ Endpoints:
   GET  /api/managed/progress              Current stage of in-flight long operations (for frontend polling)
   GET  /api/managed/{id}                  Details of a single Managed MCP
   GET  /api/managed/{id}/logs             Container / process output (including exited instances)
+  PUT  /api/managed/{id}/limits           Change memory, CPU and process limits (auto-restarts while running)
   PUT  /api/managed/{id}/env-vars         Update env vars (auto-restarts while running; catalog and BYO)
   POST /api/managed/{id}/start            Start
   POST /api/managed/{id}/stop             Stop
@@ -37,6 +38,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from dataclasses import asdict
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -61,6 +63,7 @@ from src.api.schemas import (
     MarketplaceImageInstallResponse,
     ManagedProcessInfo,
     ManagedUpdateEnvRequest,
+    ServerLimits,
     MarketplaceCatalogInfo,
     MarketplaceDockerInfo,
     MarketplaceEnvVarInfo,
@@ -82,6 +85,7 @@ from src.marketplace import package_index, versions
 from src.marketplace.schema import CatalogEntry
 from src.marketplace.secret_mask import mask_argv
 from src.orchestrator.launch_spec import MCP_RUNTIME_IMAGE, is_user_source, user_source_id
+from src.orchestrator.limits import Limits, limits_of
 from src.orchestrator.manager import OrchestratorError, RuntimeUnavailable, error_text, get_orchestrator
 from src.orchestrator.progress import catalog_key, get_progress_registry
 from src.orchestrator.version_change import VersionChangeFailed, change_version
@@ -204,6 +208,7 @@ def _process_to_info(db: Session, process) -> ManagedProcessInfo:
         created_at=raw["created_at"],
         updated_at=raw["updated_at"],
         connection_url=connection_url,
+        limits=asdict(limits_of((raw["image_args"] or "").split())),
     )
 
 
@@ -1123,6 +1128,56 @@ async def update_env_vars(
         success=True,
         message=("Env vars updated and restarted" if was_running
                  else "Env vars updated (process not running)"),
+        process=_process_to_info(db, process),
+    )
+
+
+@router.put("/api/managed/{process_id}/limits", response_model=ManagedActionResponse, tags=["Managed MCP"])
+async def update_limits(
+    process_id: str,
+    limits: ServerLimits,
+    http_request: Request,
+    db: Session = Depends(get_db),
+    current_user: AdminUser = Depends(get_current_user),
+):
+    """Change what a server's container may use. Restarts it if it is running, otherwise the next start uses it."""
+    try:
+        process = ManagedMcpProcessAdapter.get_existing(db, process_id)
+    except AdapterError as e:
+        raise _adapter_http_exc(e)
+    orchestrator = get_orchestrator()
+    if orchestrator.runtime.name != "docker":
+        raise HTTPException(status_code=409, detail={
+            "error": "managed.limits_need_docker", "params": {},
+            "fallback": "Limits need Docker: without it servers run as local processes",
+        })
+
+    before, failure, restarted = asdict(limits_of((process.image_args or "").split())), None, False
+    try:
+        process, restarted = await asyncio.to_thread(
+            orchestrator.update_limits_and_restart, db, process_id, Limits(**limits.model_dump()))
+    except OrchestratorError as e:
+        failure = e
+    AuditService.log_from_request(
+        db=db, request=http_request,
+        action=AuditAction.UPDATE_SERVICE,
+        resource_type=ResourceType.SERVICE,
+        status=AuditStatus.FAILURE if failure else AuditStatus.SUCCESS,
+        resource_id=process_id,
+        actor_type=ActorType.ADMIN,
+        actor_id=str(current_user.id),
+        actor_name=current_user.audit_name,
+        details={"action": "update_limits", "from": before, "to": limits.model_dump(),
+                 **({"error": str(failure)} if failure else {})},
+    )
+    if failure:
+        db.refresh(process)
+        if process.actual_state == "stop_failed":       # the stop failed first: nothing was written
+            raise _orchestrator_http_exc(failure, "managed.stop_failed", "Limits not changed, stop failed")
+        raise _orchestrator_http_exc(failure, "managed.limits_restart_failed", "Limits changed but restart failed")
+    return ManagedActionResponse(
+        success=True,
+        message="Limits changed and server restarted" if restarted else "Limits changed (server not running)",
         process=_process_to_info(db, process),
     )
 

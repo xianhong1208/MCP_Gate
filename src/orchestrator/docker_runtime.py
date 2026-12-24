@@ -14,6 +14,7 @@ import docker
 import requests
 from docker import errors as docker_errors
 
+from src.orchestrator.limits import HARDENING, limits_of, split_flags
 from src.orchestrator.runtime import LaunchRequest, ProgressFn, Runtime, RuntimeUnavailableError, bridge_argv
 
 logger = logging.getLogger(__name__)
@@ -41,39 +42,22 @@ def _flags_to_kwargs(flags):
     into kwargs for docker SDK `containers.run/create`.
 
     Only flags in argv_policy._ALLOWED_* need handling (everything else was rejected at
-    validation), so the mapping is closed and unambiguous. Returns (kwargs, pull_always).
+    validation), so the mapping is closed and unambiguous. The limits have their own (limits_of). Returns (kwargs, pull_always).
     """
     kwargs = {}
     pull_always = False
-    i = 0
-    while i < len(flags):
-        tok = flags[i]
-        # Value-less flags -> boolean docker SDK parameters
-        bool_flags = {
-            "--rm": {"auto_remove": True},
-            "-i": {"stdin_open": True},
-            "-t": {"tty": True},
-            "-it": {"stdin_open": True, "tty": True},
-            "--init": {"init": True},
-        }
-        if tok in bool_flags:
-            kwargs.update(bool_flags[tok])
-            i += 1
-            continue
-        # Flags with a value: both `--flag=value` and `--flag value` (format already checked by argv_policy)
-        flag, sep, inline = tok.partition("=")
-        if sep:
-            value = inline
-            i += 1
-        else:
-            value = flags[i + 1]
-            i += 2
-        if flag == "--network":
+    bare = {
+        "--rm": {"auto_remove": True},
+        "-i": {"stdin_open": True},
+        "-t": {"tty": True},
+        "-it": {"stdin_open": True, "tty": True},
+        "--init": {"init": True},
+    }
+    for flag, value in split_flags(flags):
+        if value is None:
+            kwargs.update(bare[flag])
+        elif flag == "--network":
             kwargs["network"] = value
-        elif flag == "--memory":
-            kwargs["mem_limit"] = value
-        elif flag == "--cpus":
-            kwargs["nano_cpus"] = int(float(value) * 1_000_000_000)
         elif flag == "--pull":
             pull_always = (value == "always")
     return kwargs, pull_always
@@ -159,6 +143,8 @@ class DockerRuntime(Runtime):
                 ports={f"{request.container_port}/tcp": ("127.0.0.1", request.host_port)},
                 labels=dict(request.labels),
                 **run_kwargs,
+                **limits_of(request.run_flags).docker_kwargs(),
+                **HARDENING,
             )
             logger.info(f"Container started: {request.name}")
         except docker_errors.ImageNotFound as e:
@@ -214,6 +200,8 @@ class DockerRuntime(Runtime):
         try:
             raw = container.logs(tail=tail, timestamps=True)
             status = container.status
+            if container.attrs["State"].get("OOMKilled"):
+                status += "; out of memory: it reached its memory limit"
         except (docker_errors.DockerException, requests.exceptions.ConnectionError) as e:
             return f"(failed to read logs: {e})"
         text = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else str(raw)

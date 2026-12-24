@@ -1746,6 +1746,11 @@ class ManagedMcpProcessCRUD:
         return process
 
     @staticmethod
+    def update_image_args(db: Session, process_id: str, image_args: str) -> None:
+        ManagedMcpProcessCRUD.get_by_id(db, process_id).image_args = image_args
+        db.commit()
+
+    @staticmethod
     def update_state(
         db: Session, process_id: str, actual_state: Optional[str] = None, container_id: Optional[str] = None,
         bridge_container_id: Optional[str] = None, port: Optional[int] = None,
