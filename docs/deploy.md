@@ -176,7 +176,19 @@ The pin is the version plus a date. npm (`NPM_CONFIG_BEFORE`) and uv (`UV_EXCLUD
 
 An update to a dependency alone is not reported: dependencies move with the date of the next version you apply.
 
+### Limits
+
+Every container that MCP Gate starts, from the catalog or bring-your-own, may use at most 2 GB of memory (swap included), 1 CPU and 512 processes and threads. It has no Linux capabilities and cannot gain privileges.
+
+Give a server more, or less, with the gauge button on its Marketplace card (`PUT /api/managed/{id}/limits` with `{"memory_mb": 4096, "cpus": 2, "pids": 1000}`); a running server restarts. Limits can be raised but not switched off. They belong to the deployed server: after an uninstall and a new deploy it has the defaults again. A server that reaches its memory limit is stopped by the kernel, and the first line of its log says so.
+
+A catalog entry can set its own values in `docker.args` (`--memory`, `--cpus`, `--pids-limit`). An image that needs a capability, for example one that changes the owner of files when it starts as root, does not run.
+
+The container still has access to the network, and to your internal network if its host has.
+
 ### Without Docker
+
+**This mode does not isolate a server.** It runs as the same user as MCP Gate, without limits, and can read what MCP Gate can read: its database, its keys in `secrets/` and its environment. The Marketplace page says so while this mode is on. Use it only for servers you trust as much as MCP Gate itself.
 
 Set `MCP_RUNTIME=process` to run bring-your-own servers as local subprocesses instead of containers. MCP Gate then needs only `supergateway` on its `PATH` (`npm install -g supergateway`, or point `MCP_SUPERGATEWAY_BIN` at it) plus whatever the servers themselves need (`npx`, `uvx`, …). Each server gets a pid file and a log file under `MCP_PROCESS_LOG_DIR` (default `data/managed`), so a restarted MCP Gate finds, reads and stops servers it did not start itself. Catalog entries are Docker images and stay unavailable in this mode. `MCP_RUNTIME=auto` picks Docker when the daemon answers and falls back to the process runtime otherwise; `GET /api/managed/runtime` shows which one is active and whether it can start anything.
 

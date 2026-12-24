@@ -1081,6 +1081,23 @@
       "imageInstalledSuccess": "Image installed for {{name}}",
       "imageInstallFailed": "Image install failed"
     },
+    "limits": {
+      "title": "Limits of {{name}}",
+      "hint": "The most this server's container may use. A server that reaches its memory limit is stopped, and its log says so.",
+      "memory_mb": "Memory (MB)",
+      "cpus": "CPUs",
+      "pids": "Processes and threads",
+      "range": "{{min}} to {{max}}",
+      "defaults": "Defaults",
+      "save": "Save",
+      "saveRestart": "Save and restart",
+      "restarts": "The server restarts to apply them, and calls fail until it is back.",
+      "saved": "Limits of {{name}} changed",
+      "failed": "The limits could not be changed",
+      "button": "Change limits",
+      "processTitle": "Servers are not isolated",
+      "processText": "MCP Gate runs servers without Docker (MCP_RUNTIME=process). A server started here runs as MCP Gate's own user, without limits, and can read its database and keys. Deploy only servers you trust as much as MCP Gate itself."
+    },
     "version": {
       "check": "Look for a newer version now",
       "published": "published {{ago}}",
@@ -1383,6 +1400,8 @@
       "process_not_found": "Managed process not found",
       "start_failed": "Start failed: {{reason}}",
       "stop_failed": "Stop failed: {{reason}}",
+      "limits_restart_failed": "The limits were changed, but the server did not start again: {{reason}}",
+      "limits_need_docker": "Limits need Docker. Without it, MCP Gate runs servers as local processes and cannot limit them",
       "env_updated_restart_failed": "Env updated but restart failed: {{reason}}",
       "image_load_failed": "Failed to load image: {{reason}}",
       "image_not_installed": "Image \"{{image}}\" is not installed yet. Click Install in the Marketplace first",

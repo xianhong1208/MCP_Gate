@@ -15,6 +15,7 @@ import {
   Plus,
   Terminal,
   FileText,
+  Gauge,
   RefreshCw,
 } from 'lucide-react'
 import clsx from 'clsx'
@@ -29,6 +30,7 @@ import {
   Field, Input, Textarea, SearchInput, Dialog, DialogBody, DialogFooter, DescriptionList,
 } from '../components/ui'
 import CodeBlock from '../components/CodeBlock'
+import ServerLimitsModal from '../components/ServerLimitsModal'
 import ServerVersion from '../components/ServerVersion'
 import { relativeTimeParts } from '../utils/format'
 
@@ -289,7 +291,7 @@ function StatusBadge({ state }) {
 
 function CatalogCard({ entry, process, canInstall, canControl, canDelete,
                       onInstall, onInstallImage, onDeployCustom, onDeleteCustom, onShowLogs, onStart, onStop,
-                      onUninstall, onShowInfo, actionLoading, stageText, versionNotice, versionActions }) {
+                      onUninstall, onShowInfo, actionLoading, stageText, versionNotice, versionActions, onEditLimits }) {
   const { t } = useTranslation()
   const installed = !!process               // deployed (a process exists)
   const isCustom = !!entry.isCustom         // custom (BYO) definition
@@ -429,6 +431,11 @@ function CatalogCard({ entry, process, canInstall, canControl, canDelete,
           </span>
         )}
 
+        {/* onEditLimits is missing without Docker: nothing could enforce them */}
+        {installed && !busy && onEditLimits && (
+          <IconButton icon={Gauge} title={t('marketplace.limits.button')} onClick={() => onEditLimits(process)} disabled={!canControl} />
+        )}
+
         {installed && !busy && (
           <IconButton icon={FileText} title={t('marketplace.card.logsTitle')} onClick={() => onShowLogs(process)} />
         )}
@@ -482,6 +489,8 @@ export default function MarketplacePage() {
   const [infoTarget, setInfoTarget] = useState(null)
   const [byoOpen, setByoOpen] = useState(false)
   const [byoDeployTarget, setByoDeployTarget] = useState(null)  // ask for env values on redeploy
+  const [limitsTarget, setLimitsTarget] = useState(null)        // edit a container's limits
+  const [runtime, setRuntime] = useState(null)                  // 'docker' | 'process'
   const [logsTarget, setLogsTarget] = useState(null)            // view container logs
   const [actionLoading, setActionLoading] = useState(null) // process.id currently being acted on
   const [versionNotices, setVersionNotices] = useState({})  // entry.id -> outcome of its last version change
@@ -528,12 +537,17 @@ export default function MarketplacePage() {
     loadData()
   }, [loadData])
 
+  // It cannot change while MCP Gate runs
+  useEffect(() => {
+    managedApi.runtime().then((r) => setRuntime(r.runtime)).catch(() => {})
+  }, [])
+
   // Long-operation progress: while an action is running (or a process is starting/stopping), poll the
   // current stage every 1.5s and show "waiting for port", "warming up", etc. as text instead of a spinner.
   const hasTransitional = processes.some(
     (p) => p.actual_state === 'starting' || p.actual_state === 'stopping'
   )
-  const progressActive = actionLoading !== null || hasTransitional || !!installTarget || !!byoDeployTarget
+  const progressActive = actionLoading !== null || hasTransitional || !!installTarget || !!byoDeployTarget || !!limitsTarget
   const pollProgress = useCallback(async () => {
     try {
       const res = await managedApi.progress()
@@ -831,6 +845,10 @@ export default function MarketplacePage() {
         )}
       />
 
+      {runtime === 'process' && (
+        <Alert tone="warning" title={t('marketplace.limits.processTitle')}>{t('marketplace.limits.processText')}</Alert>
+      )}
+
       {/* Search */}
       <SearchInput
         icon={Search}
@@ -868,6 +886,7 @@ export default function MarketplacePage() {
               onDeployCustom={handleDeployCustom}
               onDeleteCustom={handleDeleteCustom}
               onShowLogs={setLogsTarget}
+              onEditLimits={runtime === 'docker' ? setLimitsTarget : undefined}
               onStart={handleStart}
               onStop={handleStop}
               onUninstall={handleUninstall}
@@ -900,6 +919,19 @@ export default function MarketplacePage() {
         <ByoModal stageText={activeStartStage}
           onClose={() => setByoOpen(false)}
           onDeployed={handleByoCreated}
+        />
+      )}
+
+      {limitsTarget && (
+        <ServerLimitsModal
+          process={limitsTarget}
+          onClose={() => setLimitsTarget(null)}
+          onSaved={async (process) => {
+            setLimitsTarget(null)
+            toast.success(t('marketplace.limits.saved', { name: process.name }))
+            await loadData({ silent: true })
+          }}
+          onFailed={() => loadData({ silent: true })}
         />
       )}
 

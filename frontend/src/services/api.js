@@ -677,6 +677,16 @@ export const byoApi = {
 }
 
 export const managedApi = {
+  /** { runtime: 'docker' | 'process', available, detail } */
+  async runtime() {
+    return request('/api/managed/runtime')
+  },
+
+  /** limits: { memory_mb, cpus, pids }; a running server restarts */
+  async setLimits(processId, limits) {
+    return request(`/api/managed/${encodeURIComponent(processId)}/limits`, { method: 'PUT', body: JSON.stringify(limits) })
+  },
+
   /** Current stage of in-flight long operations (deploy / start-stop / image load); in-memory, safe to poll often */
   async progress() {
     return request('/api/managed/progress')

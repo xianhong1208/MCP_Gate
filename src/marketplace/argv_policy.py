@@ -46,6 +46,7 @@ _ALLOWED_VALUE_FLAGS = {
     "--pull": re.compile(r"(always|missing|never)"),
     "--memory": re.compile(r"\d+[bkmg]?"),
     "--cpus": re.compile(r"\d+(\.\d+)?"),
+    "--pids-limit": re.compile(r"\d+"),        # no -1: that is "unlimited"
 }
 
 # docker image name (without tag); optional registry host[:port] prefix.
@@ -71,6 +72,11 @@ class ArgvPolicyError(ValueError):
     Inherits from ValueError so that raising it inside a Pydantic field_validator is converted
     into a ValidationError as usual; in the orchestrator the caller converts it into an OrchestratorError.
     """
+
+
+def is_bare_flag(token: str) -> bool:
+    """Whether an allowed flag stands alone; every other allowed flag has one value."""
+    return token in _ALLOWED_BARE_FLAGS
 
 
 def validate_docker_args(tokens: Iterable[str]) -> List[str]:

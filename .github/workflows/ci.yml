@@ -178,6 +178,22 @@ jobs:
           '
       - name: uvx runs a real package
         run: docker run --rm mcp-runtime:ci uvx pycowsay@0.0.0.2 "mcp-runtime ok"
+      # Limits, an upgrade and a rollback on containers that MCP Gate itself starts, with real npm and PyPI servers
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: .python-version
+      - name: Managed servers in real containers
+        env:
+          MCP_GATE_DOCKER_TESTS: "1"
+          MCP_RUNTIME_IMAGE: mcp-runtime:ci
+        run: |
+          uv sync --frozen
+          uv run pytest -q -rs tests/test_docker_real.py
 
   docker-image:
     name: Docker image (build + smoke test)

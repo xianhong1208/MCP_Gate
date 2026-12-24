@@ -21,8 +21,8 @@ from src.orchestrator.manager import _flags_to_kwargs
     # Flags with a value: inline and two-token forms are equivalent
     (["--network=bridge"], {"network": "bridge"}, False),
     (["--network", "none"], {"network": "none"}, False),
-    (["--memory", "512m"], {"mem_limit": "512m"}, False),
-    (["--cpus", "1.5"], {"nano_cpus": 1_500_000_000}, False),
+    # The limits are not in here: tests/test_server_limits.py
+    (["--memory", "512m", "--cpus=1.5", "--rm"], {"auto_remove": True}, False),
     # --pull always triggers a pre-pull and does not go into kwargs
     (["--pull", "always"], {}, True),
     (["--pull", "missing"], {}, False),

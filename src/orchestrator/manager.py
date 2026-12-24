@@ -62,7 +62,7 @@ import os
 import socket
 import time
 from threading import Lock
-from typing import Dict, Optional, Set, Tuple
+from typing import Callable, Dict, Optional, Set, Tuple
 
 from sqlalchemy.orm import Session
 
@@ -78,6 +78,7 @@ from src.marketplace.argv_policy import (
 from src.orchestrator.docker_runtime import _flags_to_kwargs  # noqa: F401  (re-exported for callers and tests)
 from src.orchestrator.progress import get_progress_registry, process_key
 from src.orchestrator.launch_spec import resolve_launch_spec
+from src.orchestrator.limits import Limits, with_limits
 from src.orchestrator.port_allocator import PortAllocationError, PortAllocator
 from src.orchestrator.runtime import (
     STDIO_HTTP_PATH as _STDIO_HTTP_PATH,
@@ -196,11 +197,22 @@ class Orchestrator:
     def update_env_and_restart(
         self, db: Session, process_id: str, env_vars: dict,
     ) -> Tuple[ManagedMcpProcess, bool]:
-        """Replace the env vars and, when the process is running, restart it -- as one operation under the
-        process's lock, so no start / stop can slip in between.
+        """Replace the env vars and, when the process is running, restart it."""
+        return self._write_and_restart(
+            db, process_id, lambda process: ManagedMcpProcessAdapter.update_env_vars(db, process_id, env_vars))
+
+    def update_limits_and_restart(self, db: Session, process_id: str, limits: Limits) -> Tuple[ManagedMcpProcess, bool]:
+        """Change what the container may use and, when the process is running, restart it."""
+        return self._write_and_restart(db, process_id, lambda process: ManagedMcpProcessAdapter.update_image_args(
+            db, process_id, " ".join(with_limits((process.image_args or "--rm").split(), limits))))
+
+    def _write_and_restart(
+        self, db: Session, process_id: str, write: Callable[[ManagedMcpProcess], object],
+    ) -> Tuple[ManagedMcpProcess, bool]:
+        """Stop, write, start -- as one operation under the process's lock, so no start / stop can slip in between.
 
         Returns (process, restarted). A stop failure raises before anything is written; a start failure
-        after the env vars were written leaves actual_state=failed with last_error set, and raises.
+        after the write leaves actual_state=failed with last_error set, and raises.
         """
         with self._process_lock(process_id), get_progress_registry().track(process_key(process_id), "restart"):
             process = ManagedMcpProcessAdapter.get_by_id(db, process_id)
@@ -209,7 +221,7 @@ class Orchestrator:
             was_running = process.actual_state == "running"
             if was_running:
                 self._stop_locked(db, process_id)
-            ManagedMcpProcessAdapter.update_env_vars(db, process_id, env_vars)
+            write(process)
             if not was_running:
                 return ManagedMcpProcessAdapter.get_by_id(db, process_id), False
             try:
