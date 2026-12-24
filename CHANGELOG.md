@@ -4,6 +4,8 @@ All notable changes to MCP Gate (formerly MCP Center) are documented here. The f
 
 ## [Unreleased]
 
+## [1.7.2] — 2026-12-24
+
 ### Upgrade
 - **Copy `examples/mcp_gate_hooks.py` to your servers again and restart them**, if they use `MCPGateToolPinning`. MCP Gate itself needs nothing. Tools you approved from the console's own list stay approved.
 
