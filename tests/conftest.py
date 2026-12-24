@@ -40,9 +40,10 @@ def _no_package_index(monkeypatch):
     """No test asks npm or PyPI: creating a custom server finds the index unreachable, unless the test says otherwise."""
     from src.marketplace import package_index
 
-    def offline(ref):
+    def offline(ref, version=None):
         raise package_index.PackageIndexError("offline in tests")
     monkeypatch.setattr(package_index, "resolve", offline)
+    monkeypatch.setattr(package_index, "published_at", offline)
 
 
 @pytest.fixture(scope="session", autouse=True)

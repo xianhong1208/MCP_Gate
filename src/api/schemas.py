@@ -383,6 +383,8 @@ class ServerVersionInfo(BaseModel):
     package_name: str
     version: str
     as_of: Optional[str] = None
+    published_at: Optional[str] = None
+    found_at: Optional[str] = None
     applied_at: Optional[str] = None
     applied_by: Optional[str] = None
 
@@ -401,6 +403,19 @@ class ByoDefinitionInfo(BaseModel):
     pinned: Optional[ServerVersionInfo] = None
     # Why it cannot be pinned (no_package, unknown_option, several_packages, not_in_index). None: it can
     pin_blocked: Optional[str] = None
+    available: Optional[ServerVersionInfo] = None   # newer than `pinned`; POST .../upgrade applies it
+    previous: Optional[ServerVersionInfo] = None    # what ran before the last upgrade; POST .../rollback goes back to it
+
+
+class ByoUpgradeRequest(BaseModel):
+    version: str        # the version the person saw: refused when something else is on offer by now
+
+
+class ByoVersionChangeResponse(BaseModel):
+    definition: ByoDefinitionInfo
+    restarted: bool
+    # Tools that wait for approval after the restart. None: not restarted, or its tool list could not be read
+    tools_pending: Optional[int] = None
 
 
 class ByoListResponse(BaseModel):

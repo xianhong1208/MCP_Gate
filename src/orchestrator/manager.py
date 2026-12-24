@@ -404,7 +404,7 @@ class Orchestrator:
         # Path depends on transport: http images ship /mcp; stdio goes through supergateway's Streamable HTTP.
         if transport == "stdio":
             mcp_path = _STDIO_HTTP_PATH
-            description = f"Custom MCP (BYO): {' '.join(spec.stdio_command)}"
+            description = f"Custom MCP (BYO): {' '.join(spec.written_command)}"
         else:
             mcp_path = "/mcp"
             description = f"Managed via marketplace catalog '{process.catalog_id}'"

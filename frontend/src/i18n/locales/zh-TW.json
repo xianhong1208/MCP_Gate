@@ -1336,7 +1336,12 @@
       "already_pinned": "這台 server 的版本已經固定",
       "not_pinnable": "無法固定這台 server 的版本:啟動指令沒有指向 npm 或 PyPI 的單一套件",
       "package_not_found": "npm 或 PyPI 找不到「{{package}}」這個套件或版本",
-      "package_index_failed": "無法查詢 npm 或 PyPI:{{reason}}"
+      "package_index_failed": "無法查詢 npm 或 PyPI:{{reason}}",
+      "not_pinned": "這台 server 的版本還沒固定,請先固定版本",
+      "version_not_offered": "已經沒有 {{version}} 這個可升級的版本,請重新整理後再看一次",
+      "no_previous_version": "沒有可以退回的版本",
+      "version_change_failed": "{{version}} 無法啟動,已恢復執行 {{kept}}:{{reason}}",
+      "version_change_stuck": "{{version}} 無法啟動,{{kept}} 也無法重新啟動:{{reason}}"
     },
     "system": {
       "cleanup_failed": "清理工作失敗：{{jobs}}。詳情請見伺服器日誌。"

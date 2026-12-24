@@ -6,7 +6,7 @@ import json
 import uuid
 from array import array
 from datetime import datetime, timedelta
-from typing import List, Optional
+from typing import Callable, List, Optional
 
 from sqlalchemy import String, case, func, or_, type_coerce
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -15,7 +15,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from db.models import (
-    SERVER_VERSION_CURRENT,
+    SERVER_VERSION_AVAILABLE, SERVER_VERSION_CURRENT,
     TOOL_BASELINE_ACTOR, TOOL_SOURCE_SCAN, TOOL_STATE_APPROVED, TOOL_STATE_PENDING, AdminSession, AdminUser, Alert,
     AlertChannel, AlertDelivery, AlertRule, AuditLog,
     ManagedMcpProcess, McpServerVersion, MCPTool, MCPToolVersion, OAuthAuthorizationCode, OAuthAuthorizationRequest, OAuthClient,
@@ -1833,12 +1833,12 @@ class UserMcpDefinitionCRUD:
 
     @staticmethod
     def add_current_version(db: Session, definition: UserMcpDefinition, *, package_type: str, package_name: str,
-                            version: str, as_of: str, actor: str) -> McpServerVersion:
+                            version: str, as_of: str, published_at: Optional[str], actor: str) -> McpServerVersion:
         """Record the first version in use. ValueError when the server already has one (also when two requests race)."""
         now = local_now()
         row = McpServerVersion(definition_id=definition.id, package_type=package_type, package_name=package_name,
-                               version=version, as_of=as_of, state=SERVER_VERSION_CURRENT, found_at=now, applied_at=now,
-                               applied_by=actor)
+                               version=version, as_of=as_of, published_at=published_at, state=SERVER_VERSION_CURRENT,
+                               found_at=now, applied_at=now, applied_by=actor)
         db.add(row)
         try:
             db.commit()
@@ -1847,6 +1847,63 @@ class UserMcpDefinitionCRUD:
             raise ValueError("this server already has a pinned version")
         db.refresh(definition)
         return row
+
+    @staticmethod
+    def set_available_version(db: Session, definition: UserMcpDefinition, *, version: Optional[str], as_of: Optional[str] = None,
+                              published_at: Optional[str] = None) -> Optional[McpServerVersion]:
+        """Replace the version on offer; ``version=None``: there is none."""
+        db.refresh(definition)
+        current = definition.current_version
+        for row in [v for v in definition.versions if v.state == SERVER_VERSION_AVAILABLE]:
+            db.delete(row)
+        if version is not None and version != current.version:    # it may have been applied while the index answered
+            db.add(McpServerVersion(definition_id=definition.id, package_type=current.package_type,
+                                    package_name=current.package_name, version=version, as_of=as_of,
+                                    published_at=published_at, state=SERVER_VERSION_AVAILABLE, found_at=local_now()))
+        db.commit()
+        db.refresh(definition)
+        return definition.available_version
+
+    @staticmethod
+    def switch_current_version(db: Session, definition: UserMcpDefinition, target: McpServerVersion, *, demote_to: str,
+                               actor: str) -> Callable[[], None]:
+        """``target`` becomes the version in use and the one in use gets the state ``demote_to``. Returns a function that
+        undoes it. ValueError when another request switched first."""
+        old_id, target_id = definition.current_version.id, target.id
+        before = {"state": target.state, "applied_at": target.applied_at, "applied_by": target.applied_by}
+
+        def move(row_id, state: str, values: dict) -> None:
+            """Only from the state we saw: two requests must not both believe that they switched."""
+            row = db.query(McpServerVersion).filter(McpServerVersion.id == row_id, McpServerVersion.state == state)
+            if row.update(values) != 1:
+                raise ValueError("the version changed meanwhile")
+
+        def switch(first: tuple, second: tuple) -> None:
+            try:
+                move(*first)        # the one that stops being current goes first: only one row may be
+                move(*second)
+                db.commit()
+            except (IntegrityError, ValueError) as e:
+                db.rollback()
+                raise ValueError("the version changed meanwhile") from e
+            db.refresh(definition)
+
+        switch((old_id, SERVER_VERSION_CURRENT, {"state": demote_to}),
+               (target_id, before["state"], {"state": SERVER_VERSION_CURRENT, "applied_at": local_now(), "applied_by": actor}))
+
+        def undo() -> None:
+            db.rollback()           # whatever the failed start left open
+            switch((target_id, SERVER_VERSION_CURRENT, before), (old_id, demote_to, {"state": SERVER_VERSION_CURRENT}))
+        return undo
+
+    @staticmethod
+    def drop_replaced_versions(db: Session, definition: UserMcpDefinition) -> None:
+        """Keep one version per state: one step back, one on offer."""
+        keep = (definition.current_version, definition.available_version, definition.previous_version)
+        for row in [v for v in definition.versions if v not in keep]:
+            db.delete(row)
+        db.commit()
+        db.refresh(definition)
 
     @staticmethod
     def delete(db: Session, definition_id: str) -> bool:
