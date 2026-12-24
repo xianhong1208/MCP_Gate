@@ -14,9 +14,10 @@ import db.database as database
 from db.models import local_now
 from src.audit import record_scheduled_purge
 from src.adapters import (
-    AdminSessionAdapter, AuditLogAdapter, OAuthAuthRequestAdapter, OAuthClientAdapter, OAuthCodeAdapter,
+    AdminSessionAdapter, AlertAdapter, AuditLogAdapter, OAuthAuthRequestAdapter, OAuthClientAdapter, OAuthCodeAdapter,
     OAuthTokenAdapter, ServiceAdapter, TokenUsageAdapter, ToolCallAdapter,
 )
+from src.alerts.evaluate import evaluate
 from src.config import Config
 
 logger = logging.getLogger(__name__)
@@ -86,6 +87,11 @@ class CleanupScheduler:
                                id="cleanup_old_tool_calls", name="Clean up old tool calls", replace_existing=True)
         self.scheduler.add_job(self._cleanup_old_audit_logs, CronTrigger(hour=4, minute=0),
                                id="cleanup_old_audit_logs", name="Clean up old audit logs", replace_existing=True)
+        self.scheduler.add_job(self._cleanup_old_alerts, CronTrigger(hour=4, minute=30),
+                               id="cleanup_old_alerts", name="Clean up old alerts", replace_existing=True)
+        # Not a coroutine: APScheduler runs it in a thread, so counting a day of calls does not hold up requests
+        self.scheduler.add_job(self.evaluate_alerts, IntervalTrigger(minutes=1), id="evaluate_alerts",
+                               name="Evaluate alert rules (#45)", replace_existing=True)
         self.scheduler.add_job(self._signing_keys_task, IntervalTrigger(minutes=KEY_JOB_MINUTES),
                                id="signing_keys", name="Rotate, activate and delete signing keys (#30)",
                                replace_existing=True)
@@ -120,7 +126,8 @@ class CleanupScheduler:
 
     def _purge_jobs(self):
         return (("expired_oauth", self._purge_oauth), ("old_usage", self._purge_old_usage),
-                ("old_tool_calls", self._purge_old_tool_calls), ("old_audit_logs", self._purge_old_audit_logs))
+                ("old_tool_calls", self._purge_old_tool_calls), ("old_audit_logs", self._purge_old_audit_logs),
+                ("old_alerts", self._purge_old_alerts))
 
     @staticmethod
     def _run_purge(purge) -> int:
@@ -153,6 +160,20 @@ class CleanupScheduler:
 
     async def _cleanup_old_audit_logs(self) -> int:
         return self._scheduled("old_audit_logs", self._purge_old_audit_logs)
+
+    async def _cleanup_old_alerts(self) -> int:
+        return self._scheduled("old_alerts", self._purge_old_alerts)
+
+    @staticmethod
+    def evaluate_alerts() -> None:
+        db: Session = database.make_session()
+        try:
+            evaluate(db)
+        except Exception as e:
+            db.rollback()
+            logger.error(f"Evaluating the alert rules failed: {e}")
+        finally:
+            db.close()
 
     async def _signing_keys_task(self) -> Optional[dict]:
         db: Session = database.make_session()
@@ -213,6 +234,12 @@ class CleanupScheduler:
         if deleted:
             logger.info(f"Cleaned up {deleted} old audit logs")
         record_scheduled_purge(db, "old_audit_logs", deleted, {"retention_days": self.audit_retention_days})
+        return deleted
+
+    def _purge_old_alerts(self, db: Session) -> int:
+        """Closed alerts are kept as long as the audit log."""
+        deleted = AlertAdapter.delete_closed_before(db, local_now() - timedelta(days=self.audit_retention_days))
+        record_scheduled_purge(db, "old_alerts", deleted, {"retention_days": self.audit_retention_days})
         return deleted
 
     async def _health_check_task(self) -> dict:

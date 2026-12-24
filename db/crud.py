@@ -15,7 +15,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from db.models import (
-    TOOL_BASELINE_ACTOR, TOOL_SOURCE_SCAN, TOOL_STATE_APPROVED, TOOL_STATE_PENDING, AdminSession, AdminUser, AuditLog,
+    TOOL_BASELINE_ACTOR, TOOL_SOURCE_SCAN, TOOL_STATE_APPROVED, TOOL_STATE_PENDING, AdminSession, AdminUser, Alert,
+    AlertRule, AuditLog,
     ManagedMcpProcess, MCPTool, MCPToolVersion, OAuthAuthorizationCode, OAuthAuthorizationRequest, OAuthClient,
     OAuthConsent, OAuthScope, OAuthSigningKey, OAuthToken, Service, ServiceScope, TokenUsage, ToolAccessRule, ToolQuota,
     ToolCall, ToolScope, UserGroup, UserGroupMember, UserMcpDefinition, local_now, utc_now,
@@ -226,6 +227,11 @@ class ServiceCRUD:
         return service
 
     @staticmethod
+    def list_active(db: Session) -> List[Service]:
+        """Every active server, without loading its tools."""
+        return db.query(Service).filter(Service.is_active.is_(True)).order_by(Service.name).all()
+
+    @staticmethod
     def get_services_for_health_check(db: Session) -> List[Service]:
         return db.query(Service).filter(
             Service.is_active.is_(True), Service.host.isnot(None), Service.port.isnot(None),
@@ -235,6 +241,15 @@ class ServiceCRUD:
 class MCPToolCRUD:
     """A service's tools and their pinned versions (#32). Business rules (which state changes are allowed, who may
     make them, auditing) live in MCPToolAdapter."""
+
+    @staticmethod
+    def count_pending(db: Session) -> dict:
+        """{service id: tools whose current definition waits for a decision}, for the servers that have any."""
+        return dict(db.query(MCPTool.service_id, func.count()).outerjoin(
+            MCPToolVersion, (MCPToolVersion.tool_id == MCPTool.id) & (MCPToolVersion.hash == MCPTool.current_hash))
+            .filter(MCPTool.removed_at.is_(None),
+                    func.coalesce(MCPToolVersion.state, TOOL_STATE_PENDING) == TOOL_STATE_PENDING)
+            .group_by(MCPTool.service_id).all())
 
     @staticmethod
     def get_by_service(db: Session, service_id: str, include_removed: bool = True) -> List[MCPTool]:
@@ -729,6 +744,23 @@ class ToolCallCRUD:
                 .filter(ToolCall.audience + "" == audience, ToolCall.started_at >= since,
                         ToolCall.outcome.notin_(("denied", "not_found")))
                 .group_by(ToolCall.tool_name, ToolCall.jti, ToolCall.client_id, ToolCall.sub).all())
+
+    @staticmethod
+    def outcomes_since(db: Session, since: datetime) -> list:
+        """(audience, tool, outcome, calls) of the calls that reached a tool since then, on every server."""
+        return (db.query(ToolCall.audience, ToolCall.tool_name, ToolCall.outcome, func.count())
+                .filter(ToolCall.started_at >= since, ToolCall.outcome.in_(("ok", "error", "cancelled")))
+                .group_by(ToolCall.audience, ToolCall.tool_name, ToolCall.outcome).all())
+
+    @staticmethod
+    def refused_since(db: Session, since: datetime, *, at_least: int) -> list:
+        """(audience, jti, token label, client name, calls) of the tokens refused that often since then, not counting
+        calls over a quota."""
+        return (db.query(ToolCall.audience, ToolCall.jti, func.max(ToolCall.token_label), func.max(ToolCall.client_name),
+                         func.count())
+                .filter(ToolCall.started_at >= since, ToolCall.outcome == "denied",
+                        func.coalesce(ToolCall.reason, "") != "quota_exceeded")
+                .group_by(ToolCall.audience, ToolCall.jti).having(func.count() >= at_least).all())
 
     @staticmethod
     def delete_older_than(db: Session, cutoff: datetime) -> int:
@@ -1808,7 +1840,66 @@ class UserMcpDefinitionCRUD:
 
 # ==================== Audit ====================
 
+class AlertCRUD:
+    """Alerts and what was changed on their rules (#45)."""
+
+    @staticmethod
+    def rules(db: Session) -> dict:
+        return {row.rule: row for row in db.query(AlertRule)}
+
+    @staticmethod
+    def save_rule(db: Session, rule: str, *, enabled: bool, settings: dict, actor: str) -> AlertRule:
+        row = db.merge(AlertRule(rule=rule, enabled=enabled, settings=json.dumps(settings), updated_at=local_now(),
+                                 updated_by=actor))
+        db.commit()
+        return row
+
+    @staticmethod
+    def apply(db: Session, rule: str, found: dict, *, now: datetime, close_before: datetime) -> tuple:
+        """Make the rule's open alerts match ``found`` ({key: details}), in one transaction. One that is not found stays
+        open until it was last seen at ``close_before`` or earlier. Returns (opened, closed)."""
+        opened, closed, open_keys = [], [], set()
+        for alert in db.query(Alert).filter(Alert.rule == rule, Alert.closed_at.is_(None)):
+            open_keys.add(alert.key)
+            if alert.key in found:
+                alert.last_seen_at = now
+                alert.details = json.dumps(found[alert.key], ensure_ascii=False)
+            elif alert.last_seen_at <= close_before:
+                alert.closed_at = now
+                closed.append(alert)
+        for key, details in found.items():
+            if key not in open_keys:
+                opened.append(Alert(rule=rule, key=key, details=json.dumps(details, ensure_ascii=False), opened_at=now,
+                                    last_seen_at=now))
+        db.add_all(opened)
+        db.commit()
+        return opened, closed
+
+    @staticmethod
+    def search(db: Session, *, state: str, limit: int, offset: int) -> tuple:
+        """([alerts], total), the latest opened first; ``state`` is open, closed or all."""
+        q = db.query(Alert)
+        if state != "all":
+            q = q.filter(Alert.closed_at.is_(None) if state == "open" else Alert.closed_at.isnot(None))
+        return q.order_by(Alert.opened_at.desc(), Alert.id).offset(offset).limit(limit).all(), q.count()
+
+    @staticmethod
+    def delete_closed_before(db: Session, cutoff: datetime) -> int:
+        deleted = db.query(Alert).filter(Alert.closed_at < cutoff).delete(synchronize_session=False)
+        db.commit()
+        return deleted
+
+
 class AuditLogCRUD:
+
+    @staticmethod
+    def count_since(db: Session, since: datetime, actions: list, *, status: Optional[str] = None) -> list:
+        """(resource id, actor name, entries) since then."""
+        q = db.query(AuditLog.resource_id, func.max(AuditLog.actor_name), func.count()).filter(
+            AuditLog.created_at >= since, AuditLog.action.in_([str(getattr(a, "value", a)) for a in actions]))
+        if status:
+            q = q.filter(AuditLog.status == status)
+        return q.group_by(AuditLog.resource_id).all()
 
     @staticmethod
     def delete_older_than(db: Session, cutoff: datetime) -> int:

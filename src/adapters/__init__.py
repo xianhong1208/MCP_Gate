@@ -9,6 +9,7 @@ Invariant (guarded by tests/test_architecture_layering.py): only src/adapters/* 
 from db.crud import normalize_audience, normalize_service_host  # pure utility functions, re-exported via this layer
 
 from src.adapters.access_adapter import ToolAccessAdapter, UserGroupAdapter
+from src.adapters.alert_adapter import AlertAdapter
 from src.adapters.quota_adapter import ToolQuotaAdapter
 from src.adapters.admin_adapter import AdminSessionAdapter, AdminUserAdapter
 from src.adapters.encryption_adapter import EncryptedColumnAdapter
@@ -35,6 +36,7 @@ from src.adapters.service_adapter import (
 )
 
 __all__ = [
+    "AlertAdapter",
     "EncryptedColumnAdapter",
     "ServiceAdapter",
     "MCPToolAdapter",

@@ -371,6 +371,28 @@ mcp.run(transport="http", middleware=[Middleware(MCPGateScopeGate, pinning=pinni
 
 呼叫紀錄保留 90 天(`TOOL_CALL_RETENTION_DAYS`)。紀錄的內容就是 server 回報的內容:被入侵的 server 可以漏報或捏造用自己的 token 進行的呼叫,但寫不進別台 server 的紀錄。
 
+### 警示
+
+MCP Gate 每分鐘檢查一組內建規則,發現狀況就開一筆警示。狀況持續時警示維持開啟,不會重複;狀況消失滿 5 分鐘後關閉。規則套用到所有啟用中的 server。
+
+| 規則 | 何時開啟 | 門檻(預設) |
+|---|---|---|
+| `server_offline` | 健康檢查判定 server 離線(連續 3 次失敗) | |
+| `feed_stale` | 讀過政策 feed 的 server 已 10 分鐘沒再讀取,而且不是離線 | |
+| `calls_dropped` | 過去一小時內,server 表示不得不丟棄呼叫回報 | |
+| `tool_errors` | tool 的錯誤率過高,算法和管理台相同 | `percent`(20)、`min_calls`(20)、`minutes`(15) |
+| `quota_near` | 呼叫者用掉每日配額的這個比例 | `percent`(80) |
+| `quota_reached` | 呼叫者用完每日配額 | |
+| `tool_pending` | server 有新的或變更過的 tool 等待核准 | |
+| `token_replay` | 過去一小時內,授權碼或 refresh token 被重複使用 | |
+| `signin_failures` | 管理台登入一再失敗,所有帳號合計 | `count`(10)、`minutes`(15) |
+| `calls_refused` | 同一張 token 的呼叫一再被拒絕,超過配額的不算 | `count`(20)、`minutes`(15) |
+
+- 與 tool、配額、被拒絕呼叫有關的規則,只看得到[回報過的呼叫](#tool-呼叫回報)。
+- 警示會寫出 server、tool 與呼叫者(email、client 或 token 標籤),不含參數、回傳內容、錯誤訊息與 tool 說明。
+- **API**(需要管理台 session):`GET /api/alerts` 可帶 `state`(`open`、`closed`、`all`)、`page`、`page_size`;`GET /api/alerts/rules`;`PUT /api/alerts/rules/{rule}` 內容為 `{"enabled": true, "settings": {"percent": 90}}`,會寫入稽核。沒帶的設定會回到預設值。關掉規則會一併關閉它的警示。
+- 已關閉的警示和稽核紀錄保留一樣久(`AUDIT_RETENTION_DAYS`)。
+
 ### OpenTelemetry
 
 MCP Gate 可以把 server 回報的 tool 呼叫,以及自身運作的統計數字,送到 OpenTelemetry collector 或任何接受 OTLP over HTTP 的服務。設定端點後才會啟用:

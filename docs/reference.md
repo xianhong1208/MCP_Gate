@@ -372,6 +372,28 @@ The answer is `{"accepted", "duplicates", "unknown"}`. `unknown` lists the `call
 
 Calls are kept for 90 days (`TOOL_CALL_RETENTION_DAYS`). The log is what the server reported: a compromised server can leave out or invent calls made with its own tokens, but cannot write calls for another server.
 
+### Alerts
+
+MCP Gate checks a fixed list of rules every minute and opens an alert for each thing it finds. The alert stays open while the condition lasts, without repeating, and closes once it has been gone for 5 minutes. Rules apply to all active servers.
+
+| Rule | Opens when | Limits (default) |
+|---|---|---|
+| `server_offline` | the health check calls a server offline (3 failed checks in a row) | |
+| `feed_stale` | a server that read the policy feed has not done so for 10 minutes and is not offline | |
+| `calls_dropped` | a server said in the last hour that it had to drop call reports | |
+| `tool_errors` | a tool's error rate is too high, counted as in the console | `percent` (20), `min_calls` (20), `minutes` (15) |
+| `quota_near` | a caller used this much of a daily quota | `percent` (80) |
+| `quota_reached` | a caller used all of a daily quota | |
+| `tool_pending` | a server has new or changed tools waiting for approval | |
+| `token_replay` | an authorization code or refresh token was used twice in the last hour | |
+| `signin_failures` | sign-ins to the console fail repeatedly, all accounts together | `count` (10), `minutes` (15) |
+| `calls_refused` | calls with one token are refused repeatedly, not counting calls over a quota | `count` (20), `minutes` (15) |
+
+- The rules about tools, quotas and refused calls see only [reported calls](#tool-call-reports).
+- An alert names the server, tool and caller (email, client or token label). It has no arguments, results, error messages or tool descriptions.
+- **API** (console session): `GET /api/alerts` with `state` (`open`, `closed`, `all`), `page` and `page_size`; `GET /api/alerts/rules`; `PUT /api/alerts/rules/{rule}` with `{"enabled": true, "settings": {"percent": 90}}`, audited. A setting left out goes back to its default. Switching a rule off closes its alerts.
+- Closed alerts are kept as long as the audit log (`AUDIT_RETENTION_DAYS`).
+
 ### OpenTelemetry
 
 MCP Gate can send the reported tool calls and metrics about its own work to an OpenTelemetry collector, or to any service that accepts OTLP over HTTP. It is off until you set the endpoint:
