@@ -31,6 +31,7 @@ MCP Gate 把標準化的身分驗證放在你每一台 MCP server 前面。[Fast
 - **Tool 呼叫回報。** server 可以把 tool 呼叫回報給 MCP Gate:哪個 tool、誰呼叫、結果如何、花了多久。由 FastMCP middleware `MCPGateToolAudit` 在背景送出,管理台的**工具呼叫**頁可以篩選與匯出,也能看每個 tool 的錯誤率與延遲。不記錄參數與回傳內容。見 [Tool 呼叫回報](docs/reference.zh-TW.md#tool-呼叫回報)。
 - **配額。** 限制 token、client、使用者、群組成員或每個呼叫者,每分鐘與每天最多能呼叫 server 的 tool 幾次。超過額度的呼叫由 server 拒絕,管理台會顯示今天的用量。見[配額](docs/reference.zh-TW.md#配額)。
 - **OpenTelemetry。** 設定一個變數,就能以 OTLP 把回報的 tool 呼叫與 MCP Gate 自身的統計數字送到你的監控系統。只帶使用者、client 與 token 的編號,不含 email、參數與回傳內容。見 [OpenTelemetry](docs/reference.zh-TW.md#opentelemetry)。
+- **警示。** 內建規則會留意 server 離線、tool 經常失敗、配額用量、等待核准的 tool、token 被重複使用與登入失敗。管理台會列出警示,也能送到 Discord、Slack、Teams 或附簽章的 webhook。見 [警示](docs/reference.zh-TW.md#警示)。
 - **Marketplace 與 orchestrator。** 從 catalog 部署 MCP server,或貼一段 `{command, args, env}`,由 MCP Gate 掛上 HTTP bridge,跑在 Docker 或本機行程裡。
 - **零設定啟動。** 預設 SQLite、首次啟動自動產生密鑰、在瀏覽器裡建立擁有者帳號;換 PostgreSQL 只要一個環境變數。管理台有英文與繁體中文。
 
