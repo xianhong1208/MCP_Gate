@@ -70,6 +70,7 @@ Access token 的 claim:`iss`、`sub`、`aud`、`scope`、`client_id`、`jti`、`
 | `ALLOWED_HOSTS` | — | 以逗號分隔、除 `OAUTH_ISSUER` 的 host、`localhost` 與 IP 位址外也要回應的主機名稱（例如容器的 service 名稱）；可用 `*.suffix` 萬用字元，`*` 會關閉此檢查。其他名稱一律回 421。 |
 | `ENABLE_API_DOCS` | — | `true` 會在 `/docs` 開放 OpenAPI。只讀環境變數,不在設定檔內。 |
 | `MCP_GATE_CONFIG_DIR` | `config` | 放五個設定檔的目錄。 |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | — | 把 tool 呼叫與統計數字送到 OpenTelemetry collector([OpenTelemetry](#opentelemetry))。 |
 
 ### 升級到 1.4
 
@@ -252,7 +253,7 @@ MCP Gate 自己的測試會拿 `examples/mcp_gate_hooks.py` 跑這兩份向量�
 | 請求帶的是 MCP Gate 的 probe token(`mcp_gate_probe`) | 列出所有 tool,不論是否核准、不論規則;所有呼叫都拒絕 |
 | 要立刻撤銷 | 用撤銷清單(撤銷 token 或授權):規則是長期的 policy,不是緊急切斷 |
 
-**接上一台 server。** 把它註冊為服務,註冊一個綁定它為 resource server 的機密 `client_credentials` client(撤銷清單、policy feed 與 tool 回報都用這個 client),再照 README 的完整範例加上 `MCPGateVerifier`、`MCPGateToolPinning` 與 `MCPGateScopeGate`。自帶一份 hooks 檔的 server 用它自己的設定開啟,請見該 server 的設定文件。
+**接上一台 server。** 把它註冊為服務,註冊一個綁定它為 resource server 的機密 `client_credentials` client(撤銷清單、policy feed 與 tool 回報都用這個 client),再照 README 的完整範例加上 `MCPGateVerifier`、`MCPGateToolAudit`、`MCPGateToolPinning` 與 `MCPGateScopeGate`。自帶一份 hooks 檔的 server 用它自己的設定開啟,請見該 server 的設定文件。
 
 ### Tool 存取規則
 
@@ -280,6 +281,27 @@ MCP Gate 自己的測試會拿 `examples/mcp_gate_hooks.py` 跑這兩份向量�
 - **檢查誰能呼叫什麼。** `GET /api/services/{id}/access/check` 以 server 收到的同一份 policy 執行評估器，對 server 的每個 tool（已不再列出的除外）回傳 `decision`（`allowed`、`needs_scope`、`hidden`）、`reason`、它的 `scopes`、追加授權要求的 `challenge` 與決定結果的 `rules`，另附 `counts`。對象可以是 `jti`（簽給這台 server 的 token：個人、OAuth access 或 refresh token，用它自己的 subject、client 與 scopes），或是一個假設：`client_id`（`client_credentials` token）、`user_id`，或 `group_id`（該群組的成員，群組還沒有成員也可以）；使用者與群組成員可以再搭配 `client_id`。`scope`（以空白分隔）會加到對象原有的 scopes 上。這個端點是唯讀的：不儲存、不簽章、不記入稽核，也不連線到 server。錯誤：`400 access.check_subject`（沒有對象、`jti` 搭配其他對象，或同時指定使用者與群組）、`400 access.subject_not_found`、`400 access.token_other_service`、`400 access.check_invalid_scope`（不是合法的 scope-token，或超過 64 個）。管理台在三個地方使用它。server 頁面的 **Inspect as** 會在選單旁顯示 MCP Gate 對所選 token 的判定；以該 token 身分 *從 Server 重新整理* 後，會拿 server 自己列出的清單和判定比對。執行 middleware 的 server 會把所有 tool 列給 MCP Gate 檢視用的 token 副本（帶有 `mcp_gate_probe`），所以清單中出現被隱藏的 tool 是預期的，標為 *只列給 MCP Gate*；1.5 版 middleware 會忽略規則與 scope，沒有 middleware 的 server 則是列出什麼 token 就看到什麼，因此在這兩種情況下，清單中出現被隱藏的 tool 會標為不一致（*server 有列出*），判定允許但 server 沒有列出的 tool 也一樣。**token 頁面** 會顯示 *這張 token 能呼叫的 tools*，server 沒有執行判定時另加說明。**存取控制** 分頁有 **假設檢查** 表單：選擇 Personal token、OAuth Client、使用者或群組成員（後兩者可再指定透過哪個 client），加上要額外加入的 scopes，就能看到每個 tool 的判定。
 - **升級到 1.6。** Migration `b5d7f9a1c3e6` 新增資料表 `tool_scopes`、`tool_access_rules`、`user_groups`、`user_group_members`,新增欄位 `services.unscoped_tools`(既有 server 皆為 `allow`)、`oauth_clients.policy_features` 與兩個 scope 資料表的 `title`,並把 client、授權請求與授權碼、token、同意紀錄的 `scope` 欄位改為 `TEXT`(帶很多組合 scope 的 token 在 PostgreSQL 上會超過 `VARCHAR(512)`);`scope` 參數現在最長 4,096 字元。不回填任何資料,所以在管理員指派 scope 或新增規則之前,一切照舊。在 PostgreSQL 上,若之後存過超過 512 字元的 scope,降版會失敗。
 
+### 配額
+
+配額限制某個對象每分鐘、每天(或兩者)最多能呼叫一台 server 的某些 tool 幾次。MCP Gate 儲存配額、統計當天的呼叫次數,並把兩者送給 server。拒絕呼叫的是 server,因為 MCP Gate 不在請求路徑上。
+
+- **對象。** 個人存取 token(`pat`,填 `jti`)、OAuth client(`client`)、使用者(`user`)、群組(`group`)或所有人(`everyone`)。群組的每位成員、`everyone` 底下的每個呼叫者,各自擁有完整額度。client 的配額由它的所有使用者共用。
+- **Tool。** 額度是所列 tool 合計的次數,`["*"]` 代表全部 tool。要每個 tool 各自限制,就為每個 tool 各建一個配額。
+- **多個配額。** 所有符合的配額都還有額度,呼叫才會放行。額度至少為 1;要完全擋掉某個 tool,請用 deny 規則。
+- **計入的呼叫。** server 放行的每次呼叫都算,執行失敗的也算。被拒絕的呼叫、呼叫不存在的 tool 不算。
+- **一天**以 MCP Gate 主機的日曆日為準。用量來自 [Tool 呼叫回報](#tool-呼叫回報),所以 server 有回報呼叫時,它的多個程序才會共用每日額度。
+- **API**(需要管理台 session,會寫入稽核):`GET/POST /api/services/{id}/quotas` 與 `PUT/DELETE /api/services/{id}/quotas/{quota_id}`,內容為 `{"subject": {"kind", "id"}, "tools": [...], "per_minute", "per_day", "note"}`。一台 server 最多收到 2,000 個配額,群組的配額依成員數計算。還有配額的群組不能刪除。`GET` 的回應中,有每日額度的配額會附上 `usage_today`:呼叫者人數 `callers`,以及用量最多的五個 `top`。
+- **管理台。** server 的**存取控制**分頁有**配額**卡片,會顯示每日額度今天的用量。server 的 middleware 早於 1.7 時會提出警告;`GET /api/oauth/services/{id}/policy-feed` 的 `quotas_enforced` 也會說明是否執行。
+- **Feed。** `features` 帶有 `quotas1` 時,`POST /oauth/policy` 會多回傳 `quotas_version`(1)與 `quotas`,其中群組已展開為成員。`quota_usage` 包含 `day_start`、`day_end`(unix 時間)與 `used`:`{配額 id: {呼叫者: 次數}}`,只列每日額度。呼叫者是 `jti`、`client_id` 或 `sub`。用量不計入 `etag`,回應為 `unchanged` 時也會附上。
+
+**在 server 上。** 計數與拒絕由 `MCPGateToolPinning` 負責,不需要額外設定。請同時使用 `MCPGateToolAudit`。
+
+- 超過額度的呼叫會得到 tool error,例如 `Quota reached for tool 'search': 100 calls per day. Try again in 5 h 12 min.`。稽核記錄為 `denied`,原因是 `quota_exceeded`。
+- **每分鐘**指單一 server 程序最近 60 秒內的呼叫。開三個程序時,最多可能放行三倍的次數。
+- **每天**是 MCP Gate 統計的所有程序總數,加上本程序還沒確定送達 MCP Gate 的呼叫。程序之間要等回報(10 秒)與輪詢(15 秒)後才知道彼此的呼叫,所以合計可能超出這段時間內執行的次數。
+- 沒有 `MCPGateToolAudit` 時,每個程序各自計算當天次數,重新啟動後從零開始。MCP Gate 斷線期間重新啟動也會從零開始,但額度本身存在快取檔裡。
+- 1.6 或更舊的 hooks 檔不會執行任何配額。
+
 ### 追加授權
 
 *1.6。* token 缺少某個 tool 需要的 scope 時,這個 tool 仍會列出,但呼叫會收到 **HTTP 403** 與 `WWW-Authenticate: Bearer error="insufficient_scope", scope="<challenge>", resource_metadata="<protected resource metadata 網址>", error_description="<原因>"`(RFC 6750 §3.1,MCP 授權的追加授權 step-up)。支援追加授權的 client 會請使用者再授權一次、加上這個 scope,然後重試呼叫。MCP client 只在真正的 403 時才會重新授權,HTTP 200 裡的 tool 錯誤不會觸發。所以這個 403 必須由一個在 FastMCP 回應之前執行的 ASGI middleware 送出。
@@ -306,6 +328,147 @@ MCP Gate 自己的測試會拿 `examples/mcp_gate_hooks.py` 跑這兩份向量�
 | FastMCP 4.1.5 `BearerAuth` | 個人存取 token | 一次 403。呼叫拋出 `MCPError`,內容是原因說明("A personal access token cannot gain scopes: issue a new one …")。 |
 | VS Code、Codex、Cursor | | 未測試:測試機上沒有安裝。2026 年 2 月的回報指出 Cursor 不會追加授權。這些 client 的使用者會看到原因說明;也可以把該 scope 設為預設(首次登入時就授予)。 |
 
+### Tool 呼叫回報
+
+server 是離線驗證 token,所以要由 server 回報,MCP Gate 才知道有哪些 tool 呼叫。[`examples/mcp_gate_hooks.py`](../examples/mcp_gate_hooks.py) 裡的 `MCPGateToolAudit` 就是負責回報的 FastMCP middleware:
+
+```python
+audit = MCPGateToolAudit(verifier, spool_file="mcp_gate_calls.jsonl")   # spool_file 可省略
+mcp = FastMCP(name="demo", auth=auth, middleware=[audit, pinning])      # audit 放第一個
+mcp.run(transport="http", middleware=[Middleware(MCPGateScopeGate, pinning=pinning, server=mcp, audit=audit)])
+```
+
+- **順序很重要。** 放在第一個,才看得到被 `MCPGateToolPinning` 拒絕的呼叫。`MCPGateScopeGate` 在所有 middleware 之前就回應,所以要傳 `audit=audit` 才會記下它的 challenge。
+- **在背景送出。** 每 `flush_interval` 秒(預設 10)送一次,tool 呼叫不必等 MCP Gate。
+- **MCP Gate 連不上時**,最多 `queue_size` 筆(預設 10,000)在記憶體裡等候。超過就丟棄最舊的,並告訴 MCP Gate 丟了幾筆。
+- **重新啟動。** 行程結束時,還在記憶體裡的呼叫會遺失,除非 server 在關閉時呼叫 `await audit.close()`。設定 `spool_file` 後會同時存在檔案裡(權限 600,內容是 tool 名稱與 token id,不含 token),重啟後補送。每個 server 行程要用自己的檔案。
+- **被拒絕的呼叫會記下原因**:`not_approved`、`denied_by_rule`、`outside_only_rule`、`unscoped_tool_requires_scope`、`missing_scope`、`quota_exceeded`。執行失敗的呼叫則記例外的類別名稱。
+- **1.7 之前的 MCP Gate** 沒有這個端點:middleware 只記一次 log,之後每 5 分鐘再試一次。
+
+管理台的**工具呼叫**頁由新到舊列出回報的呼叫:預設是最近 7 天,可依服務、工具、呼叫者(email、client 或 token 標籤)、結果與期間篩選,並匯出最多 10,000 筆的 CSV。每台 server 的頁面都有連結,直接看它自己的呼叫。`GET /api/tool-calls`(需要管理台 session)接受同樣的篩選條件:`service_id`、`tool`、`caller`、`outcome`、`hours`、`page`、`page_size`。
+
+**依工具統計**會列出每個工具的呼叫次數、錯誤率,以及耗時的中位數與第 95 百分位。`GET /api/tool-calls/stats` 回傳同樣的數字,最多列出呼叫次數最多的 500 個工具,可用的篩選條件是 `service_id`、`tool`、`caller`、`hours`。
+
+- 錯誤率與耗時只計算實際執行到工具的呼叫:`ok`、`error` 與 `cancelled`。取消的呼叫常常是逾時,所以也算在內。`invalid_arguments` 與 `denied` 各有自己的欄位。
+- `not_found` 不列入,因為那個工具名稱是呼叫端自己寫的。
+- 百分位採 nearest-rank:是某一次真實呼叫的耗時,不是兩次的平均。
+
+給其他實作參考:`POST /oauth/calls`(form-encoded,驗證方式同 `/oauth/revoked`;metadata 裡是 `tool_call_report_endpoint`)接收 `calls`,一個最多 500 個物件的 JSON 陣列,body 最大 1 MiB:
+
+| 欄位 | 內容 |
+|---|---|
+| `call_id` | 8 到 64 個英數字、`-` 或 `_`,由 server 產生。送過的 `call_id` 不會再存一次,所以沒收到回應的回報可以重送。 |
+| `jti` | 這次呼叫所用 token 的 id。MCP Gate 由它查出 client 與使用者。 |
+| `tool` | 呼叫端要求的 tool 名稱,超過 128 個字元會截短。 |
+| `outcome` | `ok`、`error`、`invalid_arguments`、`not_found`、`cancelled` 或 `denied`。 |
+| `reason` | 選填:代碼或例外類別名稱(`missing_scope`、`ValueError`),最多 64 個字元。不要送錯誤訊息,裡面可能有使用者資料。 |
+| `started_at` | Unix 時間。未來的時間會存成收到回報的時間。 |
+| `duration_ms` | 選填。 |
+
+選填的 form 欄位 `dropped` 是 server 從上次回報之後不得不丟棄的呼叫數,會寫進稽核紀錄。
+
+回應是 `{"accepted", "duplicates", "unknown"}`。`unknown` 列出 token 不是簽發給這台 server、或已經沒有紀錄(token 紀錄在到期 7 天後刪除)的 `call_id`,這些呼叫不會存下來。只要有一筆格式錯誤,整份回報就以 400 拒絕,什麼都不存。
+
+呼叫紀錄保留 90 天(`TOOL_CALL_RETENTION_DAYS`)。紀錄的內容就是 server 回報的內容:被入侵的 server 可以漏報或捏造用自己的 token 進行的呼叫,但寫不進別台 server 的紀錄。
+
+### 警示
+
+MCP Gate 每分鐘檢查一組內建規則,發現狀況就開一筆警示。狀況持續時警示維持開啟,不會重複;狀況消失滿 5 分鐘後關閉。規則套用到所有啟用中的 server。
+
+| 規則 | 何時開啟 | 門檻(預設) |
+|---|---|---|
+| `server_offline` | 健康檢查判定 server 離線(連續 3 次失敗) | |
+| `feed_stale` | 讀過政策 feed 的 server 已 10 分鐘沒再讀取,而且不是離線 | |
+| `calls_dropped` | 過去一小時內,server 表示不得不丟棄呼叫回報 | |
+| `tool_errors` | tool 的錯誤率過高,算法和管理台相同 | `percent`(20)、`min_calls`(20)、`minutes`(15) |
+| `quota_near` | 呼叫者用掉每日配額的這個比例 | `percent`(80) |
+| `quota_reached` | 呼叫者用完每日配額 | |
+| `tool_pending` | server 有新的或變更過的 tool 等待核准 | |
+| `token_replay` | 過去一小時內,授權碼或 refresh token 被重複使用 | |
+| `signin_failures` | 管理台登入一再失敗,所有帳號合計 | `count`(10)、`minutes`(15) |
+| `calls_refused` | 同一張 token 的呼叫一再被拒絕,超過配額的不算 | `count`(20)、`minutes`(15) |
+
+- 與 tool、配額、被拒絕呼叫有關的規則,只看得到[回報過的呼叫](#tool-呼叫回報)。
+- 警示會寫出 server、tool 與呼叫者(email、client 或 token 標籤),不含參數、回傳內容、錯誤訊息與 tool 說明。
+- **API**(需要管理台 session):`GET /api/alerts` 可帶 `state`(`open`、`closed`、`all`)、`page`、`page_size`;`GET /api/alerts/rules`;`PUT /api/alerts/rules/{rule}` 內容為 `{"enabled": true, "settings": {"percent": 90}}`,會寫入稽核。沒帶的設定會回到預設值。關掉規則會一併關閉它的警示。
+- 已關閉的警示和稽核紀錄保留一樣久(`AUDIT_RETENTION_DAYS`)。
+
+**通知管道。** 警示開啟時送一則訊息,解除時再送一則,送到每個啟用中的管道。管道有四種,各需要一個網址:
+
+| 類型 | 網址從哪裡來 |
+|---|---|
+| `discord` | 頻道設定 → 整合 → Webhook |
+| `slack` | 啟用 Incoming Webhooks 的 Slack app |
+| `teams` | 頻道的「工作流程」→ 把 webhook 警示貼到頻道的範本 |
+| `webhook` | 自己的接收端;可以用 `http`,也可以是內網位址 |
+
+- **API**(需要管理台 session,變更會寫入稽核):`GET` 與 `POST /api/alerts/channels`,內容為 `{"name", "type", "url", "enabled"}`;`PUT /api/alerts/channels/{id}` 內容為 `{"name", "enabled"}`,要換網址再加 `url`;`DELETE /api/alerts/channels/{id}`;`POST /api/alerts/channels/{id}/test` 送出測試訊息,回傳 `{"error": null}` 或錯誤代碼。最多 20 個管道。
+- **Discord、Slack、Teams 的網址等同密碼。** 網址加密儲存,API、稽核紀錄與伺服器 log 只顯示主機名稱,最多再加末 4 碼。
+- **訊息內容。** 等待中的警示會合成一則送到聊天頻道,最多 12 行,並註明還有幾筆。`calls_dropped` 與 `token_replay` 沒有解除訊息。關掉規則不會送出訊息。
+- **管道送不出去時**,MCP Gate 會在 1、2、4 分鐘後再試,依此類推,間隔最長一小時,滿 24 小時就放棄該則訊息。`last_error` 是代碼:`http_404` 等狀態碼、`timeout`、`connection_failed`、`host_not_found`、`address_refused`(雲端 metadata 或保留位址)、`internal`(請看伺服器 log)。主機名稱有多個位址時,連不上就會改試下一個。不會跟隨轉址,也不使用 `HTTP_PROXY` / `HTTPS_PROXY`。
+
+**接收 webhook。** 每個事件是一次 `POST`:
+
+```json
+{
+  "type": "alert.opened",
+  "issuer": "https://gate.example.com",
+  "message": "search on files fails: 12 of 40 calls",
+  "alert": {
+    "id": "0b7c…", "rule": "tool_errors",
+    "details": {"service_id": "5f0a…", "server": "files", "tool": "search", "calls": 40, "errors": 12},
+    "opened_at": "2026-12-23T10:15:00+08:00", "closed_at": null
+  }
+}
+```
+
+`type` 是 `alert.opened`、`alert.closed` 或 `test`(沒有 `alert`)。請回應 2xx。訊息依照 [Standard Webhooks](https://www.standardwebhooks.com) 簽章,可以直接用它的套件驗證;密鑰(`whsec_…`)只在新增管道時顯示一次。同一事件重送時 `webhook-id` 不變;MCP Gate 若在剛送出後停止,就可能重送。
+
+```python
+from standardwebhooks import Webhook
+
+event = Webhook(secret).verify(body, headers)   # 簽章或時間不對會丟出例外
+```
+
+### OpenTelemetry
+
+MCP Gate 可以把 server 回報的 tool 呼叫,以及自身運作的統計數字,送到 OpenTelemetry collector 或任何接受 OTLP over HTTP 的服務。設定端點後才會啟用:
+
+```bash
+OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
+```
+
+Docker image 已包含所需套件;從原始碼執行時,用 `uv sync --extra otel` 安裝。標準的 `OTEL_*` 變數都適用,例如用 `OTEL_EXPORTER_OTLP_HEADERS` 帶 API key、`OTEL_SERVICE_NAME`(預設 `mcp-gate`)、`OTEL_METRIC_EXPORT_INTERVAL`(預設 60000 ms)。設 `OTEL_TRACES_EXPORTER=none` 或 `OTEL_METRICS_EXPORTER=none` 可以不送其中一種。只支援 `http/protobuf`,不支援 gRPC(port 4317)。
+
+| Metric | 統計內容 | 屬性 |
+|---|---|---|
+| `mcp.server.operation.duration`(histogram,秒) | server 回報的 tool 呼叫 | `mcp_gate.server.name`、`gen_ai.tool.name`、`mcp_gate.outcome`、`error.type` |
+| `http.server.request.duration`(histogram,秒) | 送到 MCP Gate 的請求 | `http.request.method`、`http.route`、`http.response.status_code` |
+| `mcp_gate.oauth.token.requests`(counter) | 對 token endpoint 的請求 | `mcp_gate.oauth.grant_type`;被拒絕時有 `error.type` |
+| `mcp_gate.audit.events`(counter) | 稽核紀錄:登入、client 驗證失敗、token 重放、管理台的變更 | `mcp_gate.audit.action`、`mcp_gate.audit.status` |
+
+- **每次 tool 呼叫一個 span**,名稱是 `tools/call <tool>`,帶有實際的開始時間與耗時。它在 server 回報後才送出,約比呼叫晚 10 秒;MCP Gate 斷線過的話會更晚。
+- **呼叫者。** span 帶有使用者(`user.id`;client 自己的 token 則是 client 編號)、client(`mcp_gate.client.id`)與 token(`mcp_gate.token.id`)的編號。不會送出 email、名稱、參數、回傳內容與錯誤訊息。統計數字一律不帶呼叫者。
+- **不存在的 tool** 合併計為 `_OTHER`,因為名稱是呼叫者自己填的。
+- **只有回報過的呼叫。** server 需要使用 [`MCPGateToolAudit`](#tool-呼叫回報)。重複回報的呼叫只送一次。
+- **collector 連不上時**不會拖慢任何請求。SDK 會短暫重試,之後丟棄資料;MCP Gate 自己的呼叫紀錄仍然完整。關閉時最多等 5 秒。
+- 名稱依照 OpenTelemetry 的 MCP 規範,該規範仍在開發中,名稱可能會變。
+
+**由 server 自己送出 trace。** MCP Gate 的 span 只說明執行了哪個 tool、花了多久,看不到內部發生什麼事。FastMCP server 本來就會產生這類 span,並接續 client 的 trace,只需要安裝 SDK(`pip install opentelemetry-sdk opentelemetry-exporter-otlp-proto-http`),並在 server 啟動前設定:
+
+```python
+from opentelemetry import trace
+from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import BatchSpanProcessor
+
+provider = TracerProvider()   # reads OTEL_SERVICE_NAME; the exporter reads OTEL_EXPORTER_OTLP_ENDPOINT
+provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter()))
+trace.set_tracer_provider(provider)
+```
+
+FastMCP 的 span 會包含 tool 錯誤訊息的全文,可能帶有使用者資料。這樣的 server 會自己為每次呼叫送出 span;不想讓每次呼叫出現兩次,就在 MCP Gate 設 `OTEL_TRACES_EXPORTER=none`。
+
 ### 連接 MCP client
 
 每台 server 頁面上的 **連接用戶端** 面板(服務列表的插頭圖示也會帶到這裡;列表上方的 **連接用戶端** 則一次產生所有 server),提供 **Claude Code、Cursor、VS Code 與 Codex** 的現成設定:每個 client 一個分頁,client 有指令就給指令,還有它讀取的設定檔(可複製或下載)與步驟。每個片段裡的 server 網址都是那台 server 的 **audience**:client 會把它連線的網址當成 RFC 8707 的 `resource` 送出,而 MCP Gate 只接受已登記的 audience,同一台 server 換個寫法就會得到 `invalid_target`。audience 不是 `http(s)` 網址時,改用 server 自己的位址。
@@ -330,6 +493,7 @@ MCP Gate 自己的測試會拿 `examples/mcp_gate_hooks.py` 跑這兩份向量�
 | **Tokens · Issue Token** | MCP Gate 簽發過的所有 token——OAuth 授權與 PAT——含撤銷、到期與最後使用資訊。 |
 | **OAuth Clients** | 動態註冊、中繼資料文件與受信任的 client:核准、撤銷、刪除;scope 註冊表;簽章金鑰輪替。 |
 | **Marketplace** | 從 catalog 部署 MCP server,或自帶 `{command, args, env}`。 |
+| **工具呼叫** | 誰在你的 server 上呼叫了哪個工具、結果如何、花了多久,以及每個工具的錯誤率與延遲。 |
 | **Audit Logs** | 誰、何時、從哪裡、做了什麼。 |
 
 用 email + 密碼登入,設定好之後也可用 GitHub / Google。管理台刻意設計為單租戶:登入的人就是管理員。
@@ -341,9 +505,9 @@ MCP Gate 自己的測試會拿 `examples/mcp_gate_hooks.py` 跑這兩份向量�
 | 類別 | 端點 |
 |---|---|
 | OAuth(公開) | `GET /.well-known/oauth-authorization-server` · `GET /.well-known/openid-configuration` · `GET /.well-known/jwks.json` · `POST /oauth/register` · `GET /oauth/authorize` · `GET/POST /oauth/authorize/requests/{id}[/decision]`(同意頁)· `POST /oauth/token` · `POST /oauth/revoke` · `POST /oauth/introspect` |
-| Resource server | `POST /oauth/revoked`(撤銷清單)· `POST /oauth/usage`(使用回報)· `POST /oauth/policy`(tool policy feed)· `POST /oauth/tool-report`(tool 回報);需綁定到該 server 的 confidential client,見[撤銷清單](#撤銷清單)與 [Server 上的 tool 核准](#server-上的-tool-核准) |
+| Resource server | `POST /oauth/revoked`(撤銷清單)· `POST /oauth/usage`(使用回報)· `POST /oauth/policy`(tool policy feed)· `POST /oauth/tool-report`(tool 回報)· `POST /oauth/calls`(tool 呼叫回報);需綁定到該 server 的 confidential client,見[撤銷清單](#撤銷清單)、[Server 上的 tool 核准](#server-上的-tool-核准)與 [Tool 呼叫回報](#tool-呼叫回報) |
 | 管理台 session | `GET /api/session/status` · `POST /api/session/setup` · `POST /api/session/login` · `POST /api/session/logout` · `GET /api/session/me` · `PUT /api/session/me/{profile,password}` · `GET /api/session/oauth/{github,google}/{start,callback}` |
-| 管理 API(需登入) | `/api/services*`(含 `/api/services/{id}/access`、`…/access-rules*`、`…/tools/{tool_id}/scopes`,見 [Tool 存取規則](#tool-存取規則))· `/api/groups*` · `/api/users` · `/api/client-config` · `/api/oauth/{clients,scopes,tokens,consents,keys,activity,overview,snippets}` · `/api/discovery/*` · `/api/marketplace*` · `/api/managed*` · `/api/byo-mcp*` · `/api/stats/*` · `/api/audit/*` · `/api/system/*` |
+| 管理 API(需登入) | `/api/services*`(含 `/api/services/{id}/access`、`…/access-rules*`、`…/quotas*`、`…/tools/{tool_id}/scopes`,見 [Tool 存取規則](#tool-存取規則))· `/api/groups*` · `/api/users` · `/api/client-config` · `/api/oauth/{clients,scopes,tokens,consents,keys,activity,overview,snippets}` · `/api/discovery/*` · `/api/marketplace*` · `/api/managed*` · `/api/byo-mcp*` · `/api/stats/*` · `/api/tool-calls` · `/api/audit/*` · `/api/system/*` |
 | 維運 | `GET /health` · `WS /ws/services`(服務狀態即時推播) |
 
 用腳本呼叫管理 API 時,先 `POST /api/session/login`,之後每個請求都要帶 `mcp_session` cookie、以 `X-Session-Binding` 標頭帶上登入回應裡的 `session_binding` 值,寫入請求還要帶同源的 `Origin` 標頭。

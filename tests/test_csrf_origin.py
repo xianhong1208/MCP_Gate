@@ -33,6 +33,7 @@ def test_state_changing_paths_are_checked(method, path):
     ("POST", "/oauth/revoke"),
     ("POST", "/oauth/introspect"),
     ("POST", "/oauth/usage"),
+    ("POST", "/oauth/calls"),
     ("POST", "/.well-known/anything"),
 ])
 def test_protocol_and_safe_requests_are_exempt(method, path):

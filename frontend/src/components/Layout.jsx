@@ -3,7 +3,7 @@ import { Outlet, NavLink, useNavigate, useLocation } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import GlobalSearch from './GlobalSearch'
 import { useAuth } from '../contexts/AuthContext'
-import { systemApi } from '../services/api'
+import { alertsApi, systemApi } from '../services/api'
 import ThemeToggle from './ThemeToggle'
 import LanguageSwitcher from './LanguageSwitcher'
 import SettingsModal from './SettingsModal'
@@ -23,6 +23,8 @@ import {
   X,
   Package,
   Users,
+  Activity,
+  Bell,
 } from 'lucide-react'
 import clsx from 'clsx'
 import { IconButton, Avatar, Wordmark } from './ui'
@@ -54,6 +56,8 @@ const navItems = [
   { to: '/clients', icon: Bot, labelKey: 'nav.clients' },
   { to: '/consents', icon: ShieldCheck, labelKey: 'nav.consents' },
   { to: '/marketplace', icon: Store, labelKey: 'nav.marketplace' },
+  { to: '/tool-calls', icon: Activity, labelKey: 'nav.toolCalls' },
+  { to: '/alerts', icon: Bell, labelKey: 'nav.alerts', count: 'alerts' },
   { to: '/audit', icon: FileText, labelKey: 'nav.audit' },
 ]
 
@@ -71,10 +75,16 @@ export default function Layout() {
   const [showProfile, setShowProfile] = useState(false)
   const [version, setVersion] = useState(null)
   const [sidebarOpen, setSidebarOpen] = useState(false)
+  const [counts, setCounts] = useState({})
 
   useEffect(() => {
     systemApi.getVersion().then(setVersion).catch(() => {})
   }, [])
+
+  // Without an answer the menu just shows no number
+  useEffect(() => {
+    alertsApi.list({ pageSize: 1 }).then((res) => setCounts({ alerts: res.open_count })).catch(() => {})
+  }, [location.pathname])
 
   // Auto-close drawer when navigating on narrow screens
   useEffect(() => {
@@ -169,6 +179,11 @@ export default function Layout() {
             >
               <item.icon className="h-4 w-4 shrink-0" aria-hidden="true" />
               <span className="truncate">{t(item.labelKey)}</span>
+              {counts[item.count] > 0 && (
+                <span className="ml-auto rounded bg-danger px-1.5 text-xs font-medium tabular-nums text-background" title={t('alerts.openCount', { n: counts[item.count] })} data-testid="nav-count">
+                  {counts[item.count] > 99 ? '99+' : counts[item.count]}
+                </span>
+              )}
             </NavLink>
           ))}
         </nav>

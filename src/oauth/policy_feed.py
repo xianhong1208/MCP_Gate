@@ -25,7 +25,7 @@ from typing import Optional
 from sqlalchemy.orm import Session
 
 from db.models import TOOL_STATE_APPROVED, TOOL_STATE_PENDING, TOOL_STATE_REJECTED, OAuthClient
-from src.adapters import MCPToolAdapter, OAuthClientAdapter, ServiceAdapter, ToolAccessAdapter
+from src.adapters import MCPToolAdapter, OAuthClientAdapter, ServiceAdapter, ToolAccessAdapter, ToolQuotaAdapter
 from src.adapters.managed_adapter import check_reported_tool
 from src.audit import ActorType, AuditAction, AuditService, AuditStatus, ResourceType
 from src.logging import get_logger
@@ -45,7 +45,10 @@ POLICY_FORMAT = 1
 POLICY_FORMAT_RULES = 2
 # What a middleware puts in ``features`` when it enforces the access rules of RULES_VERSION 1
 FEATURE_RULES = "rules1"
-KNOWN_FEATURES = (FEATURE_RULES,)
+# ... and when it enforces quotas (#43)
+FEATURE_QUOTAS = "quotas1"
+QUOTAS_VERSION = 1
+KNOWN_FEATURES = (FEATURE_RULES, FEATURE_QUOTAS)
 # ``features`` as stored on the client (oauth_clients.policy_features is VARCHAR(64)): known-looking tokens only
 _FEATURE_TOKEN = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,31}$")
 FEATURES_MAX = 64
@@ -147,11 +150,17 @@ def policy_feed(db: Session, *, caller: OAuthClient, etag: Optional[str] = None,
     }
     if rules_wanted:
         body.update(_access_policy(db, service))
+    # Usage changes with every call: it stays out of the etag and comes with every answer, "unchanged" included
+    usage = {}
+    if has_feature(features, FEATURE_QUOTAS):
+        quotas = ToolQuotaAdapter.for_server(db, service) if service is not None else []
+        body.update(quotas_version=QUOTAS_VERSION, quotas=quotas)
+        usage = {"quota_usage": ToolQuotaAdapter.usage_today(db, audience, quotas)}
     digest = hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     now = int(local_now().timestamp())
     if etag and etag == digest:
-        return {"unchanged": True, "etag": digest, "now": now}
-    return {**body, "unchanged": False, "etag": digest, "now": now}
+        return {"unchanged": True, "etag": digest, "now": now, **usage}
+    return {**body, "unchanged": False, "etag": digest, "now": now, **usage}
 
 
 def _check_report_rate(caller: OAuthClient) -> None:
@@ -235,7 +244,8 @@ def policy_feed_status(db: Session, audience: Optional[str], service=None) -> di
     has read the feed advertised ``rules1`` on its last poll, false when one did not (a 1.5 middleware lists and
     runs every approved tool whatever the rules say), null when none has read it. ``has_access_policy`` is true
     when the server has something to enforce (a rule, a scoped tool, or "require a scope"), so the console can
-    tell a harmless gap from rules that are silently not applied. Each resource server lists its ``features``."""
+    tell a harmless gap from rules that are silently not applied. ``quotas_enforced`` (#43) is ``rules_enforced`` for
+    ``quotas1``. Each resource server lists its ``features``."""
     status = feed_status(db, audience, "policy_polled_at")
     aud = status["audience"]
     clients = {c.client_id: c for c in (OAuthClientAdapter.list_resource_servers(db, aud) if aud else [])}
@@ -245,8 +255,9 @@ def policy_feed_status(db: Session, audience: Optional[str], service=None) -> di
         features = client.policy_features if client is not None else None
         entry["features"] = features.split() if features else []
         if client is not None and client.policy_polled_at is not None:
-            polled.append(has_feature(features, FEATURE_RULES))
-    status["rules_enforced"] = all(polled) if polled else None
+            polled.append(features)
+    for key, feature in (("rules_enforced", FEATURE_RULES), ("quotas_enforced", FEATURE_QUOTAS)):
+        status[key] = all(has_feature(f, feature) for f in polled) if polled else None
     if service is None and aud:
         service = ServiceAdapter.get_by_audience(db, aud)
     if service is None:

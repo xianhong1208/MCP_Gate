@@ -28,6 +28,10 @@ MCP Gate puts standards-based authentication in front of every MCP server you ru
 - **Tool pinning.** Every tool definition is pinned by a SHA-256 hash; a new or changed tool waits for an admin, who sees a diff against the approved version before approving or rejecting it. A FastMCP middleware on your server hides every unapproved tool and reports new ones at once. See [Tool pinning and approval](docs/reference.md#tool-pinning-and-approval).
 - **Poisoning scan.** Built-in rules flag hidden instructions, invisible characters, mentions of other servers' tools, requests for secrets, suspicious URLs and encoded text in a tool definition, highlighted on the approval card. No model and no network; findings inform the approval and never block on their own. See [Poisoning scan](docs/reference.md#poisoning-scan).
 - **Tool access rules (1.6).** Put tools in scopes (bundles), deny tools to a personal access token, client, user or group, or limit them to a set of tools; MCP Gate evaluates who may call what (deny, then "only", then scope), and the same FastMCP middleware applies the rules on your server within one poll: denied tools are hidden, a tool that needs a scope the token lacks is refused with an HTTP 403 `insufficient_scope` challenge (step-up: Claude Code asks you to sign in again for that scope and retries the call) and a message that names the scope. The consent page shows which tools each scope unlocks and marks what is new. The console has an **Access** tab per server, a **Bundles** page and a **Groups** page to set all of this up, and warns when a server's middleware is too old to enforce it. **Inspect as** a token shows which tools it may call and why not the others, and points out where the server's own list disagrees; a token's page lists the tools it can call, and a **What if** form checks a client, user or group member with extra scopes before anything is issued. See [Tool access rules](docs/reference.md#tool-access-rules).
+- **Tool call reports.** A server can report its tool calls to MCP Gate: which tool, who called, how it ended and how long it took. `MCPGateToolAudit`, a FastMCP middleware, does it in the background. The console's **Tool Calls** page filters and exports them, and shows the error rate and latency of each tool. Arguments and results are not recorded. See [Tool call reports](docs/reference.md#tool-call-reports).
+- **Quotas.** Limit how many calls a token, client, user, group member or any caller may make to a server's tools, per minute and per day. The server refuses calls over the limit, and the console shows today's use. See [Quotas](docs/reference.md#quotas).
+- **OpenTelemetry.** Send the reported tool calls and MCP Gate's own metrics to your monitoring system over OTLP, by setting one variable. User, client and token ids only; no emails, arguments or results. See [OpenTelemetry](docs/reference.md#opentelemetry).
+- **Alerts.** Built-in rules watch for servers that are down, failing tools, quotas, tools waiting for approval, replayed tokens and failed sign-ins. The console lists them, and messages go to Discord, Slack, Teams or a signed webhook. See [Alerts](docs/reference.md#alerts).
 - **Marketplace and orchestrator.** Deploy MCP servers from a catalog, or paste a `{command, args, env}` block and let MCP Gate run it in Docker or as a local process behind an HTTP bridge.
 - **Zero-config start.** SQLite by default, secrets generated on first run, an in-browser setup for the owner account; PostgreSQL is one environment variable away. The console speaks English and Traditional Chinese.
 
@@ -70,7 +74,7 @@ The official image is [`tonyhuang1101/mcp-gate`](https://hub.docker.com/r/tonyhu
 docker run -d --name mcp-gate -p 4568:4568 \
   -e OAUTH_ISSUER=http://localhost:4568 \
   -v mcp-gate-data:/app/data -v mcp-gate-secrets:/app/secrets \
-  tonyhuang1101/mcp-gate:1.6.0
+  tonyhuang1101/mcp-gate:1.7.0
 docker logs mcp-gate | grep "Setup token"
 ```
 
@@ -96,7 +100,7 @@ Copy the client id and secret; the secret is shown once. The same client also re
 
 ### 3. Write the server
 
-Copy [`examples/mcp_gate_hooks.py`](examples/mcp_gate_hooks.py) next to your server. It holds `MCPGateVerifier`, FastMCP's `JWTVerifier` plus the revocation feed and usage reports, and `MCPGateToolPinning`, a FastMCP middleware that hides every tool an admin has not approved. It needs only `fastmcp` and `httpx`. Then save this as `server.py` (it is [`examples/fastmcp_server_hooks.py`](examples/fastmcp_server_hooks.py)):
+Copy [`examples/mcp_gate_hooks.py`](examples/mcp_gate_hooks.py) next to your server. It holds `MCPGateVerifier`, FastMCP's `JWTVerifier` plus the revocation feed and usage reports, and `MCPGateToolPinning`, a FastMCP middleware that hides every tool an admin has not approved, and `MCPGateToolAudit`, which reports tool calls. It needs only `fastmcp` and `httpx`. Then save this as `server.py` (it is [`examples/fastmcp_server_hooks.py`](examples/fastmcp_server_hooks.py)):
 
 ```python
 """A FastMCP server protected by MCP Gate, with the revocation feed, tool approvals, tool access rules and step-up.
@@ -113,11 +117,13 @@ configured (MCP_GATE_CLIENT_ID / MCP_GATE_CLIENT_SECRET):
 - The same middleware applies the server's tool access rules to each token: a tool denied to the caller (or
   outside its "only these tools" rule) is hidden; a tool that needs a scope the token lacks is listed, and calling
   it fails with an error naming the scope. Rules set in the console reach the server within one poll.
+- MCPGateToolAudit reports every tool call (tool, caller, outcome, duration; never arguments or results) in the
+  background. Set MCP_GATE_CALLS_SPOOL to a file path to keep unsent calls across a restart.
 - MCPGateScopeGate turns that refusal into a real HTTP 403 `insufficient_scope` challenge (step-up), so a client
   that supports it asks the user for the scope and retries; the error text names the scope either way.
 
     pip install fastmcp httpx          # or: uv add fastmcp httpx
-    cp examples/mcp_gate_hooks.py .    # MCPGateVerifier, MCPGateToolPinning and MCPGateScopeGate: one file
+    cp examples/mcp_gate_hooks.py .    # the four MCPGate* classes: one file
     MCP_GATE_URL=http://localhost:4568 python server.py
 
 Before starting it, register the server in the MCP Gate console (Services -> Register Service: host
@@ -134,7 +140,7 @@ from fastmcp.server.auth.providers.jwt import JWTVerifier
 from fastmcp.server.dependencies import get_access_token
 from starlette.middleware import Middleware
 
-from mcp_gate_hooks import MCPGateScopeGate, MCPGateToolPinning, MCPGateVerifier
+from mcp_gate_hooks import MCPGateScopeGate, MCPGateToolAudit, MCPGateToolPinning, MCPGateVerifier
 
 MCP_GATE = os.environ.get("MCP_GATE_URL", "http://localhost:4568").rstrip("/")  # MCP Gate's OAUTH_ISSUER
 HOST = os.environ.get("MCP_HOST", "127.0.0.1")
@@ -167,7 +173,8 @@ if os.environ.get("MCP_GATE_CLIENT_ID"):
         poll_interval=15,   # seconds between tool-policy polls
         fail_open=False,    # True: list every tool until the first list arrives (default: hide them all)
     )
-    middleware.append(pinning)
+    audit = MCPGateToolAudit(verifier, spool_file=os.environ.get("MCP_GATE_CALLS_SPOOL") or None)
+    middleware += [audit, pinning]  # the audit first: it also records the calls the pinning middleware refuses
 else:
     # Offline verification only: a revoked token keeps working until it expires, and every tool is listed.
     verifier = JWTVerifier(**verifier_settings)
@@ -209,6 +216,7 @@ if __name__ == "__main__":
         MCPGateScopeGate,
         pinning=pinning,
         server=mcp,
+        audit=audit,
         challenge_includes_token_scopes=False,  # True: also name the token's scopes, for clients that do not union
     )] if pinning else []
     mcp.run(transport="http", host=HOST, port=PORT, middleware=http_middleware)

@@ -12,6 +12,7 @@
   POST /oauth/introspect                         RFC 7662
   POST /oauth/revoked, /oauth/usage              revocation feed and usage reports (offline verifiers)
   POST /oauth/policy, /oauth/tool-report         tool policy feed and tool reports (pinning middleware, #33)
+  POST /oauth/calls                              tool call reports (#41)
 """
 
 from __future__ import annotations
@@ -30,10 +31,11 @@ from starlette.concurrency import run_in_threadpool
 
 from db import get_db
 from db.models import AdminUser
+from src import telemetry
 from src.audit import ActorType, AuditAction, AuditService, AuditStatus, ResourceType, record_oauth_event
 from src.identity import get_current_user
 from src.logging import get_logger
-from src.oauth import policy_feed
+from src.oauth import policy_feed, tool_calls
 from src.oauth import service as oauth
 from src.oauth.errors import OAuthError
 from src.oauth.signing_keys import cached_jwks
@@ -61,6 +63,7 @@ def _client_ip(request: Request) -> Optional[str]:
 REGISTRATION_BODY_LIMIT = 64 * 1024     # RFC 7591 metadata, including an inline jwks with a few keys
 FORM_BODY_LIMIT = 64 * 1024             # token / revoke / introspect / revocation feed
 USAGE_BODY_LIMIT = 512 * 1024           # up to MAX_USAGE_EVENTS usage events
+CALLS_BODY_LIMIT = 1024 * 1024          # up to MAX_REPORTED_CALLS calls, form-encoded
 TOOL_REPORT_BODY_LIMIT = 2 * 1024 * 1024  # up to MAX_REPORTED_TOOLS definitions, form-encoded
 
 
@@ -310,10 +313,12 @@ def _token(request: Request, db: Session, form: dict) -> JSONResponse:
                                                   resource=form.get("resource"), ip=ip)
         else:
             raise OAuthError("unsupported_grant_type", f"unsupported grant_type: {grant_type}")
+        telemetry.token_request(grant_type)
         return JSONResponse(content=body, headers=NO_STORE)
     except OAuthError as e:
         db.rollback()
         logger.warning(f"/oauth/token {e.error}: {e.description}")
+        telemetry.token_request(form.get("grant_type"), e.error)
         return _error_json(e)
 
 
@@ -410,6 +415,30 @@ def _tool_report(request: Request, db: Session, form: dict) -> JSONResponse:
             raise OAuthError("invalid_request", "tools must be JSON")
         return JSONResponse(content=policy_feed.report_tools(db, caller=caller, tools=tools, ip=_client_ip(request),
                                                              request_path=request.url.path),
+                            headers=NO_STORE)
+    except OAuthError as e:
+        db.rollback()
+        return _error_json(e)
+
+
+@router.post("/oauth/calls")
+async def tool_call_report(request: Request, db: Session = Depends(get_db)):
+    """Tool call report (#41): `calls` is a JSON array of {call_id, jti, tool, outcome, reason, started_at,
+    duration_ms}, at most 500; `dropped` is how many calls the server discarded since its last report. Requires a
+    resource server; a call_id sent before is not stored again, so a report can be retried."""
+    return await _off_loop(request, lambda r: _form(r, CALLS_BODY_LIMIT), _tool_call_report, db)
+
+
+def _tool_call_report(request: Request, db: Session, form: dict) -> JSONResponse:
+    try:
+        caller = _authenticate_client(request, db, form)
+        try:
+            calls = json.loads(form.get("calls") or "[]")
+        except (ValueError, RecursionError):
+            raise OAuthError("invalid_request", "calls must be JSON")
+        return JSONResponse(content=tool_calls.report_calls(db, caller=caller, calls=calls,
+                                                            dropped=form.get("dropped"), ip=_client_ip(request),
+                                                            request_path=request.url.path),
                             headers=NO_STORE)
     except OAuthError as e:
         db.rollback()

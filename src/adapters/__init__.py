@@ -9,6 +9,9 @@ Invariant (guarded by tests/test_architecture_layering.py): only src/adapters/* 
 from db.crud import normalize_audience, normalize_service_host  # pure utility functions, re-exported via this layer
 
 from src.adapters.access_adapter import ToolAccessAdapter, UserGroupAdapter
+from src.adapters.alert_adapter import AlertAdapter
+from src.adapters.alert_channel_adapter import AlertChannelAdapter
+from src.adapters.quota_adapter import ToolQuotaAdapter
 from src.adapters.admin_adapter import AdminSessionAdapter, AdminUserAdapter
 from src.adapters.encryption_adapter import EncryptedColumnAdapter
 from src.adapters.managed_adapter import (
@@ -27,12 +30,15 @@ from src.adapters.oauth_adapter import (
     OAuthScopeAdapter,
     OAuthTokenAdapter,
     TokenUsageAdapter,
+    ToolCallAdapter,
 )
 from src.adapters.service_adapter import (
     ServiceAdapter, describe_server, fallback_service_description, fallback_service_name, sanitize_server_name,
 )
 
 __all__ = [
+    "AlertAdapter",
+    "AlertChannelAdapter",
     "EncryptedColumnAdapter",
     "ServiceAdapter",
     "MCPToolAdapter",
@@ -41,6 +47,7 @@ __all__ = [
     "BYODefinitionAdapter",
     "ManagedMcpProcessAdapter",
     "TokenUsageAdapter",
+    "ToolCallAdapter",
     "AuditLogAdapter",
     "OAuthKeyAdapter",
     "OAuthClientAdapter",
@@ -51,6 +58,7 @@ __all__ = [
     "OAuthConsentAdapter",
     "ServiceScopeAdapter",
     "ToolAccessAdapter",
+    "ToolQuotaAdapter",
     "UserGroupAdapter",
     "normalize_service_host",
     "fallback_service_name",

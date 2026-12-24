@@ -17,6 +17,9 @@ MAX_TOOLS_PER_RULE = 500
 # are generous; they bound what one policy-feed answer can grow to.
 MAX_RULES_PER_SERVICE = 2000
 MAX_RULES_BYTES_PER_SERVICE = 64 * 1024
+# Quotas (#43): per server after group quotas are expanded to their members, and the largest limit one may set
+MAX_QUOTAS_PER_SERVICE = 2000
+MAX_QUOTA_LIMIT = 1_000_000_000
 # Group names
 GROUP_NAME_MAX = 64
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")

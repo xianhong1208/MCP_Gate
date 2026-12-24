@@ -16,6 +16,8 @@ import OAuthClientsPage from './pages/OAuthClientsPage'
 import ConsentsPage from './pages/ConsentsPage'
 import MarketplacePage from './pages/MarketplacePage'
 import AuditLogPage from './pages/AuditLogPage'
+import ToolCallsPage from './pages/ToolCallsPage'
+import AlertsPage from './pages/AlertsPage'
 import BundlesPage from './pages/BundlesPage'
 import GroupsPage from './pages/GroupsPage'
 
@@ -80,6 +82,8 @@ export default function App() {
         <Route path="clients" element={<OAuthClientsPage />} />
         <Route path="consents" element={<ConsentsPage />} />
         <Route path="marketplace" element={<MarketplacePage />} />
+        <Route path="tool-calls" element={<ToolCallsPage />} />
+        <Route path="alerts" element={<AlertsPage />} />
         <Route path="audit" element={<AuditLogPage />} />
       </Route>
 

@@ -335,7 +335,7 @@ async def test_tpen_030_rules_hide_and_scopes_refuse_with_the_scope_named(hooks,
     mcp, pinning = _server(hooks, _verifier(hooks, None, AUDIENCE, _mock_feed(answers, seen)), cache_file=None)
     _as(pinning, PAT)
     assert await _names(mcp) == ["add"]  # hello denied for this PAT, add listed (more scope would unlock it)
-    assert seen[0]["features"] == "rules1"
+    assert seen[0]["features"] == "rules1 quotas1"
     hidden = await _call(mcp, "hello", {"name": "x"})
     assert hidden == "ERROR: Tool 'hello' is not available on this server."
     refused = await _call(mcp, "add", {"a": 1, "b": 2})

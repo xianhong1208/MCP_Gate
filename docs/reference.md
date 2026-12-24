@@ -70,6 +70,7 @@ A key may be set in one file only: the same key in two files, or a missing file,
 | `ALLOWED_HOSTS` | — | Comma-separated host names MCP Gate answers to besides the `OAUTH_ISSUER` host, `localhost` and IP addresses (e.g. a container service name); `*.suffix` wildcards, `*` disables the check. Other names get 421. |
 | `ENABLE_API_DOCS` | — | `true` exposes OpenAPI at `/docs`. Environment-only; not in the config files. |
 | `MCP_GATE_CONFIG_DIR` | `config` | The directory holding the five config files. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | — | Send tool calls and metrics to an OpenTelemetry collector ([OpenTelemetry](#opentelemetry)). |
 
 ### Upgrading to 1.4
 
@@ -252,7 +253,7 @@ MCP Gate's own tests run `examples/mcp_gate_hooks.py` against both vector files,
 | A request carries MCP Gate's probe token (`mcp_gate_probe`) | Every tool listed, approved or not and whatever the rules; every call refused |
 | Revoke now | Use the revocation feed (revoke the token or the grant): rules are for standing policy, not emergency cut-off |
 
-**Wiring a server.** Register it as a service, register a confidential `client_credentials` client bound to it as its resource server (the same client reads the revocation feed, the policy feed and the tool report), then add `MCPGateVerifier`, `MCPGateToolPinning` and `MCPGateScopeGate` as in the README's complete example. A server that carries its own copy of the hooks file switches it on with its own setting; see that server's configuration docs.
+**Wiring a server.** Register it as a service, register a confidential `client_credentials` client bound to it as its resource server (the same client reads the revocation feed, the policy feed and the tool report), then add `MCPGateVerifier`, `MCPGateToolAudit`, `MCPGateToolPinning` and `MCPGateScopeGate` as in the README's complete example. A server that carries its own copy of the hooks file switches it on with its own setting; see that server's configuration docs.
 
 ### Tool access rules
 
@@ -280,6 +281,28 @@ Who may call which tool of a server is decided in this order, first match wins:
 - **Checking who may call what.** `GET /api/services/{id}/access/check` runs the evaluator on the policy the server receives and answers, for each tool of the server (removed ones left out), `decision` (`allowed`, `needs_scope`, `hidden`), `reason`, its `scopes`, the step-up `challenge` and the `rules` that decided it, plus `counts`. The subject is either `jti` (a token issued for this server: personal, OAuth access or refresh; its own subject, client and scopes) or a "what if": `client_id` (a `client_credentials` token), `user_id`, or `group_id` (a member of that group, even one with no members yet), where a user or a group member may be combined with `client_id`. `scope` (space-separated) adds scopes to the subject's. It is read only: nothing is stored, signed or audited, and the server is not contacted. Errors: `400 access.check_subject` (no subject, or `jti` with another subject, or a user and a group), `400 access.subject_not_found`, `400 access.token_other_service`, `400 access.check_invalid_scope` (not a scope-token, or more than 64). The console uses it in three places. **Inspect as** on a server's page shows MCP Gate's verdict for the chosen token next to the picker; after *Refresh from server* as that token it compares the server's own list with the verdict. A server running the middleware lists every tool to MCP Gate's inspect copy of a token (it carries `mcp_gate_probe`), so a hidden tool in its list is expected there and marked *Listed to MCP Gate only*; a 1.5 middleware ignores rules and scopes, and a server without the middleware shows the token exactly what it listed, so there a hidden tool in the list is flagged as a disagreement (*Listed by the server*), as is an allowed tool the server did not list. A **token's page** shows *Tools this token can call* on its server, with a note when the server does not enforce the verdicts. The **Access** tab has a **What if** form: a personal token, an OAuth client, a user or a member of a group (the last two optionally through a client), plus scopes to add, and the verdict per tool.
 - **Upgrading to 1.6.** Migration `b5d7f9a1c3e6` adds the tables `tool_scopes`, `tool_access_rules`, `user_groups` and `user_group_members`, the columns `services.unscoped_tools` (`allow` for every existing server), `oauth_clients.policy_features` and `title` on both scope tables, and turns the `scope` columns of clients, authorization requests and codes, tokens and consents into `TEXT` (a token with many bundle scopes outgrew `VARCHAR(512)` on PostgreSQL); a `scope` parameter may now be 4,096 characters. Nothing is backfilled, so nothing changes until an admin assigns a scope or adds a rule. Downgrading on PostgreSQL fails if a scope string longer than 512 characters was stored since.
 
+### Quotas
+
+A quota limits how many calls a subject may make to some of a server's tools, per minute, per day or both. MCP Gate stores the quotas, counts today's calls and sends both to the server. The server refuses the calls: MCP Gate is not on the request path.
+
+- **Subject.** A personal access token (`pat`, its `jti`), an OAuth client (`client`), a user (`user`), a group (`group`) or `everyone`. Each member of a group and each caller under `everyone` has the whole limit. A client's quota is shared by all its users.
+- **Tools.** The limit is over the listed tools together; `["*"]` means every tool. For a limit per tool, add one quota per tool.
+- **Several quotas.** A call needs room in every quota that matches it. A limit is at least 1; to block a tool, use a deny rule.
+- **What counts.** Every call the server let through, also one that failed. Refused calls and calls to unknown tools do not count.
+- **The day** is the calendar day of MCP Gate's host. The usage comes from the [tool call reports](#tool-call-reports), so a daily limit is shared by a server's processes only when it sends them.
+- **API** (console session, audited): `GET/POST /api/services/{id}/quotas` and `PUT/DELETE /api/services/{id}/quotas/{quota_id}` with `{"subject": {"kind", "id"}, "tools": [...], "per_minute", "per_day", "note"}`. A server receives at most 2,000 quotas; a group's counts once per member. A group with a quota cannot be deleted. In the `GET` answer, a quota with a daily limit has `usage_today`: the number of `callers` and the five that called most (`top`).
+- **Console.** The server's **Access** tab has a **Quotas** card with today's use of each daily limit. It warns when the server's middleware is older than 1.7; `quotas_enforced` in `GET /api/oauth/services/{id}/policy-feed` says the same.
+- **Feed.** With `quotas1` in `features`, `POST /oauth/policy` adds `quotas_version` (1) and `quotas`, with groups expanded to their members. `quota_usage` holds `day_start` and `day_end` (unix) and `used`: `{quota id: {caller: calls}}` for the daily limits. The caller is the `jti`, the `client_id` or the `sub`. Usage is not part of the `etag` and also comes with an `unchanged` answer.
+
+**On the server.** `MCPGateToolPinning` counts and refuses; it needs no extra setting. Run `MCPGateToolAudit` with it.
+
+- A call over a limit fails with a tool error such as `Quota reached for tool 'search': 100 calls per day. Try again in 5 h 12 min.` The audit records it as `denied` with the reason `quota_exceeded`.
+- **Per minute** means the last 60 seconds of one server process. With three processes, up to three times the limit can pass.
+- **Per day** is MCP Gate's count for all processes plus this process's calls that MCP Gate may not have yet. Processes learn of each other's calls after the report (10 seconds) and the poll (15 seconds), so together they can pass the limit by what they run in that time.
+- Without `MCPGateToolAudit` each process counts its day alone, and a restart starts it at zero. A restart while MCP Gate is away also starts at zero; the limits themselves are in the cache file.
+- A hooks file from 1.6 or older enforces no quota.
+
+
 ### Step-up
 
 *1.6.* A token that lacks the scope a tool needs gets that tool listed, and its call answered with **HTTP 403** and `WWW-Authenticate: Bearer error="insufficient_scope", scope="<challenge>", resource_metadata="<protected resource metadata URL>", error_description="<reason>"` (RFC 6750 §3.1, MCP authorization *step-up*). A client that supports step-up asks the user to authorize again with that scope added and retries the call. MCP clients start re-authorization only on a real 403: a tool error inside HTTP 200 never triggers it. That is why the 403 comes from an ASGI middleware that runs before FastMCP answers.
@@ -306,6 +329,147 @@ Who may call which tool of a server is decided in this order, first match wins:
 | FastMCP 4.1.5 `BearerAuth` | personal access token | One 403. The call raises `MCPError` with the reason text ("A personal access token cannot gain scopes: issue a new one …"). |
 | VS Code, Codex, Cursor | | Not tested: not installed on the test machine. Reports from February 2026 say Cursor does not step up. Their users get the reason text, or can be given the scope by default (a default scope is granted at first sign-in). |
 
+### Tool call reports
+
+Servers verify tokens offline, so MCP Gate only knows about a tool call when the server reports it. `MCPGateToolAudit` in [`examples/mcp_gate_hooks.py`](../examples/mcp_gate_hooks.py) is a FastMCP middleware that does:
+
+```python
+audit = MCPGateToolAudit(verifier, spool_file="mcp_gate_calls.jsonl")   # spool_file is optional
+mcp = FastMCP(name="demo", auth=auth, middleware=[audit, pinning])      # the audit first
+mcp.run(transport="http", middleware=[Middleware(MCPGateScopeGate, pinning=pinning, server=mcp, audit=audit)])
+```
+
+- **Order matters.** First in the list, it also sees the calls `MCPGateToolPinning` refuses. `MCPGateScopeGate` answers before any middleware runs, so it needs `audit=audit` to record its challenges.
+- **In the background.** Calls are sent every `flush_interval` seconds (10); a tool call never waits for MCP Gate.
+- **When MCP Gate is away**, up to `queue_size` calls (10,000) wait in memory. Beyond that the oldest are dropped, and MCP Gate is told how many.
+- **Restarts.** Calls waiting in memory are lost when the process ends, unless your server calls `await audit.close()` on shutdown. With `spool_file` they are also kept in a file (mode 600: tool names and token ids, no tokens) and sent after the restart. Each server process needs its own file.
+- **Recorded reasons** for a refused call: `not_approved`, `denied_by_rule`, `outside_only_rule`, `unscoped_tool_requires_scope`, `missing_scope`, `quota_exceeded`. For a failed call, the exception's class name.
+- **An MCP Gate older than 1.7** has no endpoint for it: the middleware logs that once and tries again every 5 minutes.
+
+In the console, **Tool Calls** lists the reported calls, newest first: the last 7 days by default, filtered by server, tool, caller (email, client or token label), outcome and period, with a CSV export of up to 10,000 calls. A server's page links to its own calls. `GET /api/tool-calls` (console session) takes the same filters: `service_id`, `tool`, `caller`, `outcome`, `hours`, `page`, `page_size`.
+
+The **By tool** view shows each tool's calls, error rate, median and 95th percentile duration. `GET /api/tool-calls/stats` returns the same numbers, for the 500 most called tools, with the filters `service_id`, `tool`, `caller` and `hours`.
+
+- Error rate and duration count the calls that reached the tool: `ok`, `error` and `cancelled`. A cancelled call counts because it is often a timeout. `invalid_arguments` and `denied` have their own columns.
+- `not_found` is left out, because the caller made up the tool name.
+- Percentiles are nearest-rank: the duration of a real call, not an average of two.
+
+For other implementations: `POST /oauth/calls` (form-encoded, authenticated like `/oauth/revoked`; `tool_call_report_endpoint` in the metadata) takes `calls`, a JSON array of at most 500 objects, body up to 1 MiB:
+
+| Field | Content |
+|---|---|
+| `call_id` | 8 to 64 letters, digits, `-` or `_`, made by the server. A `call_id` sent before is not stored again, so a report whose answer was lost can be sent again. |
+| `jti` | The id of the token the call was made with. MCP Gate looks up the client and the user from it. |
+| `tool` | The tool name as requested. A name over 128 characters is shortened. |
+| `outcome` | `ok`, `error`, `invalid_arguments`, `not_found`, `cancelled` or `denied`. |
+| `reason` | Optional: a code or an exception class name (`missing_scope`, `ValueError`), up to 64 characters. Do not send error messages: they can quote user data. |
+| `started_at` | Unix time. A time in the future is stored as the time of the report. |
+| `duration_ms` | Optional. |
+
+An optional form field `dropped` says how many calls the server had to discard since its last report; it is written to the audit log.
+
+The answer is `{"accepted", "duplicates", "unknown"}`. `unknown` lists the `call_id`s whose token was not issued for this server or is no longer recorded (token records are deleted 7 days after they expire); those calls are not stored. A malformed entry refuses the whole report with 400 and stores nothing.
+
+Calls are kept for 90 days (`TOOL_CALL_RETENTION_DAYS`). The log is what the server reported: a compromised server can leave out or invent calls made with its own tokens, but cannot write calls for another server.
+
+### Alerts
+
+MCP Gate checks a fixed list of rules every minute and opens an alert for each thing it finds. The alert stays open while the condition lasts, without repeating, and closes once it has been gone for 5 minutes. Rules apply to all active servers.
+
+| Rule | Opens when | Limits (default) |
+|---|---|---|
+| `server_offline` | the health check calls a server offline (3 failed checks in a row) | |
+| `feed_stale` | a server that read the policy feed has not done so for 10 minutes and is not offline | |
+| `calls_dropped` | a server said in the last hour that it had to drop call reports | |
+| `tool_errors` | a tool's error rate is too high, counted as in the console | `percent` (20), `min_calls` (20), `minutes` (15) |
+| `quota_near` | a caller used this much of a daily quota | `percent` (80) |
+| `quota_reached` | a caller used all of a daily quota | |
+| `tool_pending` | a server has new or changed tools waiting for approval | |
+| `token_replay` | an authorization code or refresh token was used twice in the last hour | |
+| `signin_failures` | sign-ins to the console fail repeatedly, all accounts together | `count` (10), `minutes` (15) |
+| `calls_refused` | calls with one token are refused repeatedly, not counting calls over a quota | `count` (20), `minutes` (15) |
+
+- The rules about tools, quotas and refused calls see only [reported calls](#tool-call-reports).
+- An alert names the server, tool and caller (email, client or token label). It has no arguments, results, error messages or tool descriptions.
+- **API** (console session): `GET /api/alerts` with `state` (`open`, `closed`, `all`), `page` and `page_size`; `GET /api/alerts/rules`; `PUT /api/alerts/rules/{rule}` with `{"enabled": true, "settings": {"percent": 90}}`, audited. A setting left out goes back to its default. Switching a rule off closes its alerts.
+- Closed alerts are kept as long as the audit log (`AUDIT_RETENTION_DAYS`).
+
+**Channels.** MCP Gate sends a message when an alert opens and another when it is resolved, to every channel that is on. There are four types; each needs one URL:
+
+| Type | Where to get the URL |
+|---|---|
+| `discord` | channel settings → Integrations → Webhooks |
+| `slack` | a Slack app with Incoming Webhooks |
+| `teams` | the channel's Workflows → a template that posts webhook alerts to the channel |
+| `webhook` | your own receiver; `http` is allowed, and so is an address on the local network |
+
+- **API** (console session, changes audited): `GET` and `POST /api/alerts/channels` with `{"name", "type", "url", "enabled"}`; `PUT /api/alerts/channels/{id}` with `{"name", "enabled"}` and optionally a new `url`; `DELETE /api/alerts/channels/{id}`; `POST /api/alerts/channels/{id}/test` sends a test message and answers `{"error": null}` or an error code. There can be 20 channels.
+- **The URL is a password** for Discord, Slack and Teams. It is stored encrypted; the API, the audit log and the server log show the host and at most the last 4 characters.
+- **What is sent.** Everything waiting goes to a chat as one message: up to 12 lines and the number of further alerts. `calls_dropped` and `token_replay` have no "resolved" message. Switching a rule off sends nothing.
+- **When a channel fails**, MCP Gate tries again after 1, 2, 4 minutes and so on, at most an hour apart, and drops a message after 24 hours. `last_error` has a code: `http_404` and other statuses, `timeout`, `connection_failed`, `host_not_found`, `address_refused` (a cloud metadata or reserved address) or `internal` (see the server log). If a host name has several addresses, the next one is tried when a connection cannot be made. Redirects are not followed, and `HTTP_PROXY` / `HTTPS_PROXY` are not used.
+
+**Receiving the webhook.** Each event is one `POST`:
+
+```json
+{
+  "type": "alert.opened",
+  "issuer": "https://gate.example.com",
+  "message": "search on files fails: 12 of 40 calls",
+  "alert": {
+    "id": "0b7c…", "rule": "tool_errors",
+    "details": {"service_id": "5f0a…", "server": "files", "tool": "search", "calls": 40, "errors": 12},
+    "opened_at": "2026-12-23T10:15:00+08:00", "closed_at": null
+  }
+}
+```
+
+`type` is `alert.opened`, `alert.closed` or `test` (without `alert`). Answer with a 2xx status. Messages are signed as in [Standard Webhooks](https://www.standardwebhooks.com), so its libraries can check them; the secret (`whsec_…`) is shown once, when the channel is added. `webhook-id` is the same when an event is sent again: a repeat is possible if MCP Gate stops right after sending.
+
+```python
+from standardwebhooks import Webhook
+
+event = Webhook(secret).verify(body, headers)   # raises if the signature or the time is wrong
+```
+
+### OpenTelemetry
+
+MCP Gate can send the reported tool calls and metrics about its own work to an OpenTelemetry collector, or to any service that accepts OTLP over HTTP. It is off until you set the endpoint:
+
+```bash
+OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
+```
+
+The Docker image has the packages; from source, install them with `uv sync --extra otel`. The standard `OTEL_*` variables apply, for example `OTEL_EXPORTER_OTLP_HEADERS` for an API key, `OTEL_SERVICE_NAME` (default `mcp-gate`) and `OTEL_METRIC_EXPORT_INTERVAL` (default 60000 ms). `OTEL_TRACES_EXPORTER=none` or `OTEL_METRICS_EXPORTER=none` leaves one signal out. Only `http/protobuf` is supported, not gRPC (port 4317).
+
+| Metric | Counts | Attributes |
+|---|---|---|
+| `mcp.server.operation.duration` (histogram, s) | tool calls the servers reported | `mcp_gate.server.name`, `gen_ai.tool.name`, `mcp_gate.outcome`, `error.type` |
+| `http.server.request.duration` (histogram, s) | requests to MCP Gate | `http.request.method`, `http.route`, `http.response.status_code` |
+| `mcp_gate.oauth.token.requests` (counter) | requests to the token endpoint | `mcp_gate.oauth.grant_type`; `error.type` when refused |
+| `mcp_gate.audit.events` (counter) | audit log entries: sign-ins, failed client authentication, replayed tokens, changes in the console | `mcp_gate.audit.action`, `mcp_gate.audit.status` |
+
+- **One span per tool call**, `tools/call <tool>`, with the real start time and duration. It reaches the collector after the server's report, about 10 seconds after the call, or later when MCP Gate was away.
+- **Callers.** A span has the ids of the user (`user.id`; for a client's own token, the client id), the client (`mcp_gate.client.id`) and the token (`mcp_gate.token.id`). Emails, names, arguments, results and error messages are not sent. Metrics never have a caller.
+- **Unknown tools** are counted together as `_OTHER`, because the caller made up the name.
+- **Only calls that are reported.** A server needs [`MCPGateToolAudit`](#tool-call-reports). A call reported twice is sent once.
+- **A collector that is away** delays no request. The SDK retries for a short time, then drops the data; it is still in MCP Gate's own log of tool calls. On shutdown MCP Gate waits at most 5 seconds.
+- The names follow the OpenTelemetry conventions for MCP, which are still in development and can change.
+
+**Traces from the server itself.** MCP Gate's spans say which tool ran and how long it took, not what happened inside. A FastMCP server makes such spans itself and continues the client's trace; it only needs the SDK (`pip install opentelemetry-sdk opentelemetry-exporter-otlp-proto-http`), set up before the server starts:
+
+```python
+from opentelemetry import trace
+from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import BatchSpanProcessor
+
+provider = TracerProvider()   # reads OTEL_SERVICE_NAME; the exporter reads OTEL_EXPORTER_OTLP_ENDPOINT
+provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter()))
+trace.set_tracer_provider(provider)
+```
+
+FastMCP's spans include the text of a tool's error, which can quote user data. Such a server sends each call as a span of its own, so set `OTEL_TRACES_EXPORTER=none` in MCP Gate if you do not want every call twice.
+
 ### Connecting MCP clients
 
 Each server's page has a **Connect a client** panel (also reached from the plug icon on the services list, and **Connect clients** there for every server at once) with ready-made configuration for **Claude Code, Cursor, VS Code and Codex**: one tab per client, the commands where the client has them, the file it reads (copy or download), and the steps. The server URL in every snippet is the server's **audience**: a client sends the URL it connects to as the RFC 8707 `resource`, and MCP Gate only accepts a registered audience, so any other address for the same server fails with `invalid_target`. An audience that is not an `http(s)` URL falls back to the server's own address.
@@ -330,6 +494,7 @@ Each server's page has a **Connect a client** panel (also reached from the plug 
 | **Tokens · Issue Token** | Every token issued by MCP Gate — OAuth grants and PATs — with revoke, expiry and last-use information. |
 | **OAuth Clients** | Dynamically registered, metadata-document and trusted clients: approve, revoke, delete; scope registry; signing-key rotation. |
 | **Marketplace** | Deploy MCP servers from the catalog or bring your own `{command, args, env}`. |
+| **Tool Calls** | Who called which tool on your servers, how it ended and how long it took; error rate and latency per tool. |
 | **Audit Logs** | Who did what, when, and from where. |
 
 Sign in with email and password, or with GitHub / Google once configured. The console is single-tenant by design: whoever signs in is the administrator.
@@ -341,9 +506,9 @@ The console is in English by default; the switcher in the top bar changes it to 
 | Group | Endpoints |
 |---|---|
 | OAuth (public) | `GET /.well-known/oauth-authorization-server` · `GET /.well-known/openid-configuration` · `GET /.well-known/jwks.json` · `POST /oauth/register` · `GET /oauth/authorize` · `GET/POST /oauth/authorize/requests/{id}[/decision]` (consent screen) · `POST /oauth/token` · `POST /oauth/revoke` · `POST /oauth/introspect` |
-| Resource servers | `POST /oauth/revoked` (revocation feed) · `POST /oauth/usage` (usage reports) · `POST /oauth/policy` (tool policy feed) · `POST /oauth/tool-report` (tool reports); a confidential client bound to the server, see [Revocation feed](#revocation-feed) and [Tool approvals on the server](#tool-approvals-on-the-server) |
+| Resource servers | `POST /oauth/revoked` (revocation feed) · `POST /oauth/usage` (usage reports) · `POST /oauth/policy` (tool policy feed) · `POST /oauth/tool-report` (tool reports) · `POST /oauth/calls` (tool call reports); a confidential client bound to the server, see [Revocation feed](#revocation-feed), [Tool approvals on the server](#tool-approvals-on-the-server) and [Tool call reports](#tool-call-reports) |
 | Console session | `GET /api/session/status` · `POST /api/session/setup` · `POST /api/session/login` · `POST /api/session/logout` · `GET /api/session/me` · `PUT /api/session/me/{profile,password}` · `GET /api/session/oauth/{github,google}/{start,callback}` |
-| Management (authenticated) | `/api/services*` (incl. `/api/services/{id}/access`, `…/access-rules*`, `…/tools/{tool_id}/scopes`, see [Tool access rules](#tool-access-rules)) · `/api/groups*` · `/api/users` · `/api/client-config` · `/api/oauth/{clients,scopes,tokens,consents,keys,activity,overview,snippets}` · `/api/discovery/*` · `/api/marketplace*` · `/api/managed*` · `/api/byo-mcp*` · `/api/stats/*` · `/api/audit/*` · `/api/system/*` |
+| Management (authenticated) | `/api/services*` (incl. `/api/services/{id}/access`, `…/access-rules*`, `…/quotas*`, `…/tools/{tool_id}/scopes`, see [Tool access rules](#tool-access-rules)) · `/api/groups*` · `/api/users` · `/api/client-config` · `/api/oauth/{clients,scopes,tokens,consents,keys,activity,overview,snippets}` · `/api/discovery/*` · `/api/marketplace*` · `/api/managed*` · `/api/byo-mcp*` · `/api/stats/*` · `/api/tool-calls` · `/api/audit/*` · `/api/system/*` |
 | Operational | `GET /health` · `WS /ws/services` (live service status) |
 
 Scripts that call the management API sign in with `POST /api/session/login` and then send, on every request, the `mcp_session` cookie, the `session_binding` value from the login response as `X-Session-Binding`, and a same-origin `Origin` header on writes.

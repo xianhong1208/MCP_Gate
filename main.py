@@ -30,6 +30,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
 
 from db import make_session, seed_database  # noqa: E402
+from src import telemetry  # noqa: E402
 from src.config import Config  # noqa: E402
 from src.config.manager import default_config_dir  # noqa: E402
 from src.discovery.websocket_manager import get_ws_manager  # noqa: E402
@@ -57,6 +58,7 @@ async def lifespan(app: FastAPI):
     scheduler.configure(**Config.get_scheduler_config().model_dump())
     scheduler.set_ws_manager(get_ws_manager())
     scheduler.start()
+    telemetry.start(__version__)
 
     try:
         from src.marketplace.loader import get_catalog_loader
@@ -75,6 +77,7 @@ async def lifespan(app: FastAPI):
     yield
     scheduler.stop()
     reconcile.join(timeout=RECONCILE_SHUTDOWN_WAIT_SECONDS)
+    telemetry.stop()
 
 
 RECONCILE_SHUTDOWN_WAIT_SECONDS = 2
@@ -138,13 +141,17 @@ def create_app() -> FastAPI:
         whitelist=rl.whitelist, path_limits=rl.path_limits, trusted_proxies=sec.trusted_proxies,
     ))
     app.add_middleware(RequestLoggingMiddleware, exclude_paths=["/health", "/docs", "/redoc", "/openapi.json"])
-    # Added last = outermost, so 429s from the rate limiter and CORS preflight answers get the headers too
+    app.add_middleware(telemetry.HTTPMetricsMiddleware)  # outside the rate limiter, so its 429s are measured too
+    # Outside the rate limiter, so 429s from the rate limiter and CORS preflight answers get the headers too
     app.add_middleware(SecurityHeadersMiddleware)
 
     register_exception_handlers(app)
 
     from src.api import router
     from src.api.access_routes import router as access_router
+    from src.api.alert_routes import router as alert_router
+    from src.api.quota_routes import router as quota_router
+    from src.api.tool_call_routes import router as tool_call_router
     from src.api.client_config_routes import router as client_config_router
     from src.api.discovery_routes import router as discovery_router, ws_router as discovery_ws_router
     from src.api.managed_routes import router as managed_router
@@ -157,6 +164,9 @@ def create_app() -> FastAPI:
     app.include_router(router)
     app.include_router(client_config_router)
     app.include_router(access_router)
+    app.include_router(tool_call_router)
+    app.include_router(quota_router)
+    app.include_router(alert_router)
     app.include_router(oauth_admin_router)
     app.include_router(discovery_router)
     app.include_router(discovery_ws_router)

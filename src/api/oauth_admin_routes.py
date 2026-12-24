@@ -589,7 +589,8 @@ if __name__ == "__main__":
     mcp.run(transport="http", host={q_host}, port={port})
 '''
     fastmcp_hooks = f'''# Same server, but revocations take effect within seconds, usage shows up in the console, and only
-# tools approved in the console are listed and callable (MCPGateToolPinning hides new or changed ones).
+# tools approved in the console are listed and callable (MCPGateToolPinning hides new or changed ones), and every
+# tool call is reported without its arguments or result (MCPGateToolAudit).
 # Copy examples/mcp_gate_hooks.py from the MCP Gate repository next to this file, and register a
 # confidential client in the console (OAuth Clients -> Register trusted client, client secret or
 # private_key_jwt) bound to this server as its resource server
@@ -597,7 +598,7 @@ if __name__ == "__main__":
 # this server uses its credentials to talk back to MCP Gate.
 from fastmcp import FastMCP
 from fastmcp.server.auth import RemoteAuthProvider
-from mcp_gate_hooks import MCPGateToolPinning, MCPGateVerifier
+from mcp_gate_hooks import MCPGateToolAudit, MCPGateToolPinning, MCPGateVerifier
 
 verifier = MCPGateVerifier(
     jwks_uri={py_str(base + "/.well-known/jwks.json")},
@@ -615,6 +616,7 @@ auth = RemoteAuthProvider(
 )
 
 mcp = FastMCP(name={q_name}, auth=auth, middleware=[
+    MCPGateToolAudit(verifier),  # first, so it also sees refused calls
     MCPGateToolPinning(verifier, cache_file="mcp_gate_policy.json"),  # last approved list, kept across restarts
 ])
 '''

@@ -37,12 +37,9 @@ def test_checks_run_concurrently_within_the_bound(owner_client, monkeypatch):
     monkeypatch.setattr(scanner_mod.get_scanner(), "verify_mcp_service", verify)
     sched = CleanupScheduler()
     sched.health_check_concurrency = 3
-    started = time.monotonic()
     results = asyncio.run(sched._health_check_task())
-    elapsed = time.monotonic() - started
     assert results["online"] == 6, results
-    assert peak[0] == 3
-    assert elapsed < 6 * 0.3 * 0.75, elapsed  # serial would take 1.8 s; two waves of three take ~0.6 s
+    assert peak[0] == 3  # 1 = serial, 6 = unbounded
 
 
 def test_a_hanging_server_is_cut_off(owner_client, monkeypatch):

@@ -13,6 +13,7 @@ from sqlalchemy import desc
 from fastapi import Request
 
 from db.models import AuditLog, local_now
+from src import telemetry
 from src.logging import get_logger
 from src.utils.client_ip import resolve_client_ip
 from src.utils.field_limits import clip
@@ -55,11 +56,19 @@ class AuditAction(str, Enum):
     TOOL_REJECT = "tool_reject"
     TOOL_APPROVE_ALL = "tool_approve_all"
     TOOL_REPORT = "tool_report"
+    TOOL_CALLS_DROPPED = "tool_calls_dropped"
     # Tool access (#37)
     TOOL_SCOPE_SET = "tool_scope_set"
     TOOL_RULE_CREATE = "tool_rule_create"
     TOOL_RULE_UPDATE = "tool_rule_update"
     TOOL_RULE_DELETE = "tool_rule_delete"
+    TOOL_QUOTA_CREATE = "tool_quota_create"
+    TOOL_QUOTA_UPDATE = "tool_quota_update"
+    TOOL_QUOTA_DELETE = "tool_quota_delete"
+    ALERT_RULE_UPDATE = "alert_rule_update"
+    ALERT_CHANNEL_CREATE = "alert_channel_create"
+    ALERT_CHANNEL_UPDATE = "alert_channel_update"
+    ALERT_CHANNEL_DELETE = "alert_channel_delete"
     SERVICE_UNSCOPED_TOOLS_SET = "service_unscoped_tools_set"
     GROUP_CREATE = "group_create"
     GROUP_UPDATE = "group_update"
@@ -153,6 +162,7 @@ class AuditService:
         db.add(audit_log)
         db.commit()
         db.refresh(audit_log)
+        telemetry.audit_event(audit_log.action, audit_log.status)
         return audit_log
 
     @staticmethod

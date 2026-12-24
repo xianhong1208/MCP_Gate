@@ -516,6 +516,7 @@ async def get_scheduler_status(_: AdminUser = Depends(get_current_user)):
             "oauth_cleanup_hours": scheduler.oauth_cleanup_hours,
             "usage_retention_days": scheduler.usage_retention_days,
             "audit_retention_days": scheduler.audit_retention_days,
+            "tool_call_retention_days": scheduler.tool_call_retention_days,
             "health_check_seconds": scheduler.health_check_seconds,
         },
     }

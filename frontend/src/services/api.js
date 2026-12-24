@@ -128,6 +128,22 @@ export const accessApi = {
   },
 }
 
+/** Calls per minute and per day for a server's tools (#43) */
+export const quotasApi = {
+  async list(serviceId) {
+    return request(`${svc(serviceId)}/quotas`)
+  },
+  async create(serviceId, body) {
+    return request(`${svc(serviceId)}/quotas`, { method: 'POST', body: JSON.stringify(body) })
+  },
+  async update(serviceId, quotaId, body) {
+    return request(`${svc(serviceId)}/quotas/${encodeURIComponent(quotaId)}`, { method: 'PUT', body: JSON.stringify(body) })
+  },
+  async delete(serviceId, quotaId) {
+    return request(`${svc(serviceId)}/quotas/${encodeURIComponent(quotaId)}`, { method: 'DELETE' })
+  },
+}
+
 export const groupsApi = {
   async list() {
     return request('/api/groups')
@@ -354,6 +370,47 @@ export const auditApi = {
     return request(`/api/audit/logs${qs({
       action, resource_type: resourceType, actor_name: actorName, status, page, page_size: pageSize,
     })}`)
+  },
+}
+
+/** Tool calls reported by servers (#41) */
+export const toolCallsApi = {
+  async list({ serviceId, tool, outcome, caller, hours, page = 1, pageSize = 50 } = {}) {
+    return request(`/api/tool-calls${qs({
+      service_id: serviceId, tool, outcome, caller, hours, page, page_size: pageSize,
+    })}`)
+  },
+  /** Error rate and latency per tool */
+  async stats({ serviceId, tool, caller, hours } = {}) {
+    return request(`/api/tool-calls/stats${qs({ service_id: serviceId, tool, caller, hours })}`)
+  },
+}
+
+/** Alerts, the channels they are sent to and the built-in rules (#45) */
+export const alertsApi = {
+  async list({ state, page = 1, pageSize = 50 } = {}) {
+    return request(`/api/alerts${qs({ state, page, page_size: pageSize })}`)
+  },
+  async listRules() {
+    return request('/api/alerts/rules')
+  },
+  async setRule(rule, body) {
+    return request(`/api/alerts/rules/${encodeURIComponent(rule)}`, { method: 'PUT', body: JSON.stringify(body) })
+  },
+  async listChannels() {
+    return request('/api/alerts/channels')
+  },
+  async addChannel(body) {
+    return request('/api/alerts/channels', { method: 'POST', body: JSON.stringify(body) })
+  },
+  async updateChannel(id, body) {
+    return request(`/api/alerts/channels/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(body) })
+  },
+  async deleteChannel(id) {
+    return request(`/api/alerts/channels/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  },
+  async testChannel(id) {
+    return request(`/api/alerts/channels/${encodeURIComponent(id)}/test`, { method: 'POST' })
   },
 }
 

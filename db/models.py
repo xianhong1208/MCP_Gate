@@ -9,7 +9,8 @@ import uuid
 from datetime import datetime, timezone
 
 from sqlalchemy import (
-    Boolean, Column, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint, Uuid, false as sa_false, true as sa_true,
+    Boolean, Column, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint, Uuid, false as sa_false,
+    true as sa_true,
 )
 from sqlalchemy.orm import relationship
 
@@ -341,6 +342,9 @@ SUBJECT_CLIENT = "client"
 SUBJECT_USER = "user"
 SUBJECT_GROUP = "group"
 SUBJECT_KINDS = (SUBJECT_PAT, SUBJECT_CLIENT, SUBJECT_USER, SUBJECT_GROUP)
+# ToolQuota only: every caller (a token's sub), each with the whole limit
+SUBJECT_EVERYONE = "everyone"
+QUOTA_SUBJECT_KINDS = (*SUBJECT_KINDS, SUBJECT_EVERYONE)
 
 
 def _iso_utc(dt: datetime | None) -> str | None:
@@ -407,6 +411,44 @@ class ToolAccessRule(Base):
             "tools": self.tool_list(),
             "note": self.note,
             "expires_at": _iso_utc(self.expires_at),
+            "created_at": format_datetime(self.created_at),
+            "created_by": self.created_by,
+            "updated_at": format_datetime(self.updated_at),
+        }
+
+
+class ToolQuota(Base):
+    """How many calls a subject may make to some tools of one server (#43), per minute, per day or both.
+
+    The limit is over the listed tools together ("*" = every tool of the server). A group is expanded to its members
+    and "everyone" to each caller: each has the whole limit. A call needs room in every quota that matches it."""
+    __tablename__ = "tool_quotas"
+
+    id = Column(Uuid, primary_key=True, default=uuid.uuid4)
+    service_id = Column(Uuid, ForeignKey("services.id", ondelete="CASCADE"), nullable=False, index=True)
+    subject_kind = Column(String(8), nullable=False)
+    # as in ToolAccessRule; empty for "everyone"
+    subject_id = Column(String(CLIENT_ID_LENGTH), nullable=False, index=True)
+    tools = Column(Text, nullable=False, default="[]")  # JSON list of tool names, or ["*"]
+    per_minute = Column(Integer, nullable=True)
+    per_day = Column(Integer, nullable=True)
+    note = Column(String(256), nullable=True)
+    created_at = Column(DateTime, default=local_now, nullable=False)
+    created_by = Column(String(256), nullable=True)
+    updated_at = Column(DateTime, default=local_now, onupdate=local_now, nullable=False)
+
+    def tool_list(self) -> list:
+        return _json_list(self.tools)
+
+    def to_dict(self) -> dict:
+        return {
+            "id": str(self.id),
+            "service_id": str(self.service_id),
+            "subject": {"kind": self.subject_kind, "id": self.subject_id or None},
+            "tools": self.tool_list(),
+            "per_minute": self.per_minute,
+            "per_day": self.per_day,
+            "note": self.note,
             "created_at": format_datetime(self.created_at),
             "created_by": self.created_by,
             "updated_at": format_datetime(self.updated_at),
@@ -815,6 +857,113 @@ class TokenUsage(Base):
     count = Column(Integer, default=1, nullable=False, server_default="1")
 
     service = relationship("Service")
+
+
+# How a reported tool call ended (tool_calls.outcome)
+TOOL_CALL_OUTCOMES = ("ok", "error", "invalid_arguments", "not_found", "cancelled", "denied")
+
+
+class ToolCall(Base):
+    """One tool call a server reported through /oauth/calls (#41). No arguments, results or error messages.
+
+    Who called is copied from the token record, which is deleted a week after the token expires. ``call_id`` is made
+    by the server; unique per audience, so a batch sent twice is stored once."""
+    __tablename__ = "tool_calls"
+    __table_args__ = (
+        UniqueConstraint("audience", "call_id", name="uq_tool_calls_audience_call_id"),
+        Index("ix_tool_calls_service_id_tool_name_started_at", "service_id", "tool_name", "started_at"),
+        Index("ix_tool_calls_sub_started_at", "sub", "started_at"),
+    )
+
+    id = Column(Uuid, primary_key=True, default=uuid.uuid4)
+    call_id = Column(String(64), nullable=False)
+    audience = Column(String(256), nullable=False)
+    service_id = Column(Uuid, ForeignKey("services.id", ondelete="SET NULL"), nullable=True)
+    tool_name = Column(String(128), nullable=False)
+    outcome = Column(String(20), nullable=False)
+    # A code or an exception class name ("needs_scope", "ValueError")
+    reason = Column(String(64), nullable=True)
+    started_at = Column(DateTime, nullable=False, index=True)  # the server's clock
+    duration_ms = Column(Integer, nullable=True)
+    jti = Column(String(64), nullable=False)
+    token_kind = Column(String(16), nullable=False)
+    token_label = Column(String(128), nullable=True)
+    client_id = Column(String(CLIENT_ID_LENGTH), nullable=True)
+    client_name = Column(String(128), nullable=True)
+    sub = Column(String(128), nullable=False)
+    received_at = Column(DateTime, default=local_now, nullable=False)
+
+
+# ==================== Alerts ====================
+
+class Alert(Base):
+    """Something a rule found wrong (#45, src/alerts/rules.py), from when it was first seen until it was gone. While it
+    is open the same thing (rule and key) does not get a second alert."""
+    __tablename__ = "alerts"
+
+    id = Column(Uuid, primary_key=True, default=uuid.uuid4)
+    rule = Column(String(32), nullable=False)
+    key = Column(Text, nullable=False)
+    details = Column(Text, nullable=False, default="{}")  # JSON: names and numbers, as last seen
+    opened_at = Column(DateTime, nullable=False, index=True)
+    last_seen_at = Column(DateTime, nullable=False)
+    closed_at = Column(DateTime, nullable=True, index=True)
+
+    def to_dict(self) -> dict:
+        return {"id": str(self.id), "rule": self.rule, "details": json.loads(self.details),
+                "opened_at": format_datetime(self.opened_at), "closed_at": format_datetime(self.closed_at)}
+
+
+class AlertRule(Base):
+    """What an admin changed on a built-in alert rule; a rule without a row has its defaults."""
+    __tablename__ = "alert_rules"
+
+    rule = Column(String(32), primary_key=True)
+    enabled = Column(Boolean, nullable=False)
+    settings = Column(Text, nullable=False, default="{}")  # JSON: {name: whole number}
+    updated_at = Column(DateTime, default=local_now, nullable=False)
+    updated_by = Column(String(256), nullable=True)
+
+    def settings_dict(self) -> dict:
+        return json.loads(self.settings)
+
+
+class AlertChannel(Base):
+    """Where alerts are sent (#45). The URL of a chat channel is a password: encrypted, and shown only as its hint."""
+    __tablename__ = "alert_channels"
+
+    id = Column(Uuid, primary_key=True, default=uuid.uuid4)
+    name = Column(String(64), nullable=False)
+    type = Column(String(16), nullable=False)  # discord | slack | teams | webhook
+    url_encrypted = Column(Text, nullable=False)
+    url_hint = Column(String(300), nullable=False)  # host and the last 4 characters
+    secret_encrypted = Column(Text, nullable=True)  # signs the messages of a webhook
+    enabled = Column(Boolean, nullable=False)
+    failures = Column(Integer, default=0, nullable=False)  # in a row
+    retry_at = Column(DateTime, nullable=True)
+    last_sent_at = Column(DateTime, nullable=True)
+    last_error = Column(String(32), nullable=True)  # a code; gone after the next success
+    last_error_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=local_now, nullable=False)
+    created_by = Column(String(256), nullable=True)
+
+    def to_dict(self) -> dict:
+        return {"id": str(self.id), "name": self.name, "type": self.type, "url": self.url_hint, "enabled": self.enabled,
+                "last_sent_at": format_datetime(self.last_sent_at), "last_error": self.last_error,
+                "last_error_at": format_datetime(self.last_error_at), "created_at": format_datetime(self.created_at)}
+
+
+class AlertDelivery(Base):
+    """A message a channel has not taken yet (src/alerts/deliver.py)."""
+    __tablename__ = "alert_deliveries"
+
+    id = Column(Uuid, primary_key=True, default=uuid.uuid4)
+    channel_id = Column(Uuid, ForeignKey("alert_channels.id", ondelete="CASCADE"), nullable=False, index=True)
+    alert_id = Column(Uuid, ForeignKey("alerts.id", ondelete="CASCADE"), nullable=False, index=True)
+    event = Column(String(8), nullable=False)  # opened | closed
+    created_at = Column(DateTime, nullable=False)
+
+    alert = relationship("Alert")
 
 
 # ==================== Audit ====================

@@ -55,12 +55,14 @@ def using_postgres() -> bool:
 
 
 def _terminate_other_connections(conn) -> None:
-    """Kill connections a previous test leaked (an open transaction would block TRUNCATE / DROP forever)."""
+    """Kill connections a previous test leaked (an open transaction would block TRUNCATE / DROP forever).
+
+    Only this role's: an autovacuum worker shows up here too, and a role that is not a superuser may not stop it."""
     from sqlalchemy import text
 
     conn.execute(text(
         "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
-        "WHERE datname = current_database() AND pid <> pg_backend_pid()"
+        "WHERE datname = current_database() AND pid <> pg_backend_pid() AND usename = current_user"
     ))
 
 
