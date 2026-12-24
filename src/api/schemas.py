@@ -430,6 +430,47 @@ class ByoDeployRequest(BaseModel):
     auto_start: bool = True
 
 
+class RegistryArgumentInfo(BaseModel):
+    flag: Optional[str] = None
+    value: Optional[str] = None     # None: the person fills it in
+    default: Optional[str] = None
+    help: Optional[str] = None
+    required: bool = False
+    choices: List[str] = []
+
+
+class RegistryEnvInfo(BaseModel):
+    name: str
+    help: Optional[str] = None
+    default: Optional[str] = None
+    required: bool = False
+    secret: bool = False
+    choices: List[str] = []
+
+
+class RegistryServerInfo(BaseModel):
+    """A server from the official MCP registry. Its texts are the publisher's and not checked by anyone."""
+    name: str
+    title: str
+    description: str
+    deprecated: bool
+    published_at: Optional[str] = None
+    url: Optional[str] = None
+    package_type: str
+    package_name: str
+    version: str
+    command: str
+    args: List[str]
+    arguments: List[RegistryArgumentInfo]
+    env: List[RegistryEnvInfo]
+
+
+class RegistrySearchResponse(BaseModel):
+    servers: List[RegistryServerInfo]
+    not_runnable: int                   # also found, but MCP Gate cannot run them
+    next_cursor: Optional[str] = None
+
+
 class ServerLimits(BaseModel):
     """What the server's container may use at most. Docker only: the process runtime cannot limit anything."""
     memory_mb: int = Field(ge=64, le=1_048_576)

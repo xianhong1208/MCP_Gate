@@ -160,6 +160,15 @@ These features run MCP servers in Docker on the same host and need:
 
 Managed servers bind to `127.0.0.1:<port>` on the host, so register them with host `127.0.0.1` and they stay reachable only from MCP Gate's machine.
 
+### Servers from the MCP registry
+
+The **MCP Registry** tab of the Marketplace searches the [official MCP registry](https://registry.modelcontextprotocol.io) by server name and deploys a result as a bring-your-own server, at the version the registry lists.
+
+- **Nobody checks the entries.** Anyone can publish to the registry. MCP Gate leaves out what the registry marked as deleted and labels what is deprecated; it does not judge the rest. Read the source before you deploy.
+- It shows npm and PyPI packages that talk over stdio. Other results are counted, not listed: servers with only a remote address, Docker images, packages from other indexes, and launch options MCP Gate does not know.
+- The search text goes to `registry.modelcontextprotocol.io` when you press Search, and the answer is kept in memory for five minutes. Without internet access the rest of the Marketplace works as before.
+- A path you enter as an argument is a path inside the server's container, not on the host.
+
 ### Versions of bring-your-own servers
 
 A server started with `npx` or `uvx` keeps the version that was current when you created it. MCP Gate needs to reach `registry.npmjs.org` or `pypi.org` for that; if it cannot, the server is created without a pin and gets whatever version is current at each start. To pin it later, choose **Pin version** on its Marketplace card (`POST /api/byo-mcp/{id}/pin`) and restart the server. A command that does not name one package from npm or PyPI cannot be pinned; the card says why.
