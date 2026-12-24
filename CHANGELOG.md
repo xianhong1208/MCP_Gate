@@ -4,6 +4,14 @@ All notable changes to MCP Gate (formerly MCP Center) are documented here. The f
 
 ## [Unreleased]
 
+## [1.7.0] — 2026-12-24
+
+### Upgrade
+- **Back up first, then start 1.7.** The migrations run on start and add six tables: `tool_calls`, `tool_quotas`, `alerts`, `alert_rules`, `alert_channels` and `alert_deliveries`. They change no existing table. Tokens, signing keys and settings stay valid.
+- **Call reports and quotas need the new hooks file on your servers.** Copy `examples/mcp_gate_hooks.py` again and add `MCPGateToolAudit`, see [Tool call reports](docs/reference.md#tool-call-reports). Servers with the 1.6 file keep working: they report no calls and enforce no quota.
+- **Going back to 1.6.** 1.6.0 does not start on a 1.7 database. Stop MCP Gate, and while the 1.7 code is still installed run `python -m db.migrate downgrade -r b5d7f9a1c3e6`; then start 1.6. This deletes the six new tables with their data (call reports, quotas, alerts and channels) and keeps everything else. Or restore the backup.
+- **Alert channels tested:** a real Discord channel and a signed webhook. The Slack and Teams messages follow their documentation and have not been tried on a real channel.
+
 ### Added
 
 - **Servers can report their tool calls** (#41). `POST /oauth/calls` takes batches of up to 500 calls from a server's resource-server client and stores tool, caller, outcome, a reason code, start time and duration; arguments, results and error messages are not recorded. MCP Gate looks up the caller from the token itself, and a batch sent twice is stored once. Calls are kept for 90 days (`scheduler.tool_call_retention_days`, env `TOOL_CALL_RETENTION_DAYS`). The migration adds one table, `tool_calls`, and changes no existing one.

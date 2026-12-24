@@ -32,6 +32,8 @@ PostgreSQL 上跑的 CI,以及一輪針對 OAuth 端點、管理台 session、�
 
 **1.6.0(2026-11-30),誰能呼叫什麼。** 工具可以放進 scope(工具組合),規則可以對個人存取 token、client、使用者或群組拒絕某些工具,或限定只能用某些工具。規則透過工具政策清單送到每台 server,由 FastMCP middleware 在 server 上執行,請求不經過 MCP Gate。缺少 scope 的呼叫會收到追加授權(step-up)要求(`WWW-Authenticate: … scope=`),同意畫面會列出每個 scope 能用的工具。主控台每台 server 有「存取控制」分頁,另有「工具組合」與「群組」頁;Inspect as 會列出一張 token 能呼叫和不能呼叫的工具,「假設檢查」表單可以在簽發前先檢查某個對象。
 
+**1.7.0(2026-12-24),看見每一次呼叫。** server 透過 FastMCP middleware 回報工具呼叫:哪個工具、誰呼叫、結果與時間,不會記錄參數與回傳內容。管理台可以查詢與匯出,也會顯示每個工具的錯誤率與延遲。配額可限制每分鐘與每天的呼叫次數,由你的 server 執行。OpenTelemetry 匯出會把呼叫紀錄與 MCP Gate 自身的統計數字送到你的監控系統。十條內建規則的警示會列在管理台,也能送到 Discord、Slack、Teams 或附簽章的 webhook。
+
 細節見 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 接下來幾版怎麼搭在一起
@@ -47,7 +49,6 @@ MCP Gate 會在同一個管理台管兩種 server:
 
 | 版本 | 你會得到 |
 |---|---|
-| **1.7:看見每一次呼叫** | 工具呼叫的稽核紀錄(工具、呼叫者、結果與時間;預設不記錄參數)。每個工具的延遲與錯誤。配額。OpenTelemetry 匯出。告警。 |
 | **1.8:目錄與供應鏈** | Marketplace 與官方 MCP Registry 同步。server 版本會固定,升級要先審查才會套用。檢查 image 簽章。MCP Gate 執行的 server 有沙箱限制。 |
 | **1.9:給第三方 server 的 proxy** | 選用的 proxy `/mcp/<bundle>`,**預設關閉**,給你改不了的 server 用。它以 token exchange 或預先存好的上游憑證連到上游 server,絕不把 client 的 token 直接轉送過去。 |
 
