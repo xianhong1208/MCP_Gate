@@ -99,6 +99,9 @@ The health check connects with a self-minted token for servers that require auth
 **Marketplace: `Image 'mcp-runtime:1' is not installed yet` / bring-your-own deploy fails**
 Build the runtime image once: `docker build -t mcp-runtime:1 deploy/mcp-runtime`. See [deploy.md](deploy.md#6-optional-marketplace-and-bring-your-own-servers).
 
+**An approved tool is still hidden, or its calls answer `Tool '…' is not available on this server.`**
+If the tool takes a list of objects or another nested type, the server runs a hooks file from 1.7.1 or older. Copy `examples/mcp_gate_hooks.py` again and restart the server.
+
 ## Get more detail
 
 - Set `LOG_LEVEL=DEBUG` in `.env`; logs are written under `logs/` (`LOG_DIR`). The Docker image logs to the console only: `docker logs mcp-gate`.

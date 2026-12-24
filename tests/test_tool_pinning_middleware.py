@@ -391,3 +391,77 @@ async def test_tpmw_019_verifier_waits_an_interval_after_a_failed_poll(hooks):
     await asyncio.sleep(2.0)
     task.cancel()
     assert calls == ["/oauth/revoked"]
+
+
+# ---- tools with $ref in their schemas (#109) --------------------------------------------------------------------
+
+def _ref_server(hooks, verifier, *, added_later=False, **server_kw):
+    """Tools whose registered schemas contain $ref, with pinning outside or inside FastMCP's own inlining step."""
+    from fastmcp import FastMCP
+    from pydantic import create_model
+
+    Item = create_model("Item", n=(int, ...))
+    Node = create_model("Node", n=(int, ...), children=(list["Node"], []))   # recursive: FastMCP keeps its $ref
+    pinning = hooks.MCPGateToolPinning(verifier, poll_interval=1000, cache_file=None)
+    mcp = FastMCP("ref-test", middleware=[] if added_later else [pinning], **server_kw)
+    if added_later:
+        mcp.add_middleware(pinning)
+
+    def total(items) -> str:
+        return str(sum(i.n for i in items))
+
+    def depth(node) -> str:
+        return str(len(node.children))
+
+    def first(items):
+        return items[0]
+
+    total.__annotations__["items"] = first.__annotations__["items"] = list[Item]
+    first.__annotations__["return"] = Item
+    depth.__annotations__["node"] = Node
+    for fn in (total, depth, first):
+        mcp.tool(fn)
+    return mcp, pinning
+
+
+CALLS = {"total": {"items": [{"n": 2}, {"n": 3}]}, "depth": {"node": {"n": 1, "children": [{"n": 2}]}},
+         "first": {"items": [{"n": 7}]}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("added_later", [False, True], ids=["constructor", "add_middleware"])
+@pytest.mark.parametrize("server_kw", [{}, {"dereference_schemas": False}], ids=["inlined", "kept"])
+async def test_tpmw_020_approving_what_clients_see_makes_the_tool_usable(hooks, added_later, server_kw):
+    verifier = _verifier(hooks, None, "http://127.0.0.1:8123/mcp", _failing_http())
+    mcp, pinning = _ref_server(hooks, verifier, added_later=added_later, **server_kw)
+    pinning.fail_open = True                     # no list yet: this is what MCP Gate reads and an admin approves
+    wire = await _wire_hashes(mcp)
+    assert set(wire) == set(CALLS)
+    # what the server itself reported is the same definition, so the console shows one version of each tool
+    assert set(pinning._to_report) == set(wire.values())
+
+    pinning._policy = {"approved": set(wire.values()), "pending": set(), "rejected": set()}
+    assert await _names(mcp) == sorted(CALLS)
+    assert await _call(mcp, "total", CALLS["total"]) == "5"
+    assert await _call(mcp, "depth", CALLS["depth"]) == "1"
+    assert not (await _call(mcp, "first", CALLS["first"])).startswith("ERROR")
+    gate = hooks.MCPGateScopeGate(None, pinning=pinning, server=mcp, resource_metadata="http://x/m")
+    for name in CALLS:
+        assert (await gate._verdict({"name": name}, {}))["decision"] == hooks.ACCESS_ALLOWED
+
+    pinning._policy["approved"] = set(wire.values()) - {wire["total"]}
+    assert await _names(mcp) == ["depth", "first"]
+    assert (await _call(mcp, "total", CALLS["total"])).startswith("ERROR: Tool 'total' is not available")
+    assert await gate._verdict({"name": "total"}, {}) is None
+    await _stop(pinning)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("added_later", [False, True], ids=["constructor", "add_middleware"])
+async def test_tpmw_021_a_scan_by_mcp_gate_reports_the_definition_it_reads(hooks, monkeypatch, added_later):
+    mcp, pinning = _ref_server(hooks, _verifier(hooks, None, "http://127.0.0.1:8123/mcp", _failing_http()),
+                               added_later=added_later)
+    monkeypatch.setattr(pinning, "_token_claims", lambda: {hooks.PROBE_CLAIM: True})
+    wire = await _wire_hashes(mcp)
+    assert set(wire) == set(CALLS) and set(pinning._to_report) == set(wire.values())
+    await _stop(pinning)

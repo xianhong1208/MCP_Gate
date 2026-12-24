@@ -11,6 +11,14 @@ All notable changes to MCP Gate (formerly MCP Center) are documented here. The f
 ### Added
 - **A bring-your-own server keeps the version it was created with** (#47). For an `npx` or `uvx` command, MCP Gate asks npm or PyPI for the current version when the server is created and starts that version every time. It also stores the date and passes it to the package manager (`NPM_CONFIG_BEFORE`, `UV_EXCLUDE_NEWER`), so the server's own dependencies do not move either. The stored command does not change. If npm or PyPI cannot be asked, or does not know the package, the server is created without a pin. A command that does not name one package from npm or PyPI (`node`, `python`, a git address) cannot be pinned; `pin_blocked` in `GET /api/byo-mcp` gives the reason.
 
+## [1.7.2] — 2026-12-24
+
+### Upgrade
+- **Copy `examples/mcp_gate_hooks.py` to your servers again and restart them**, if they use `MCPGateToolPinning`. MCP Gate itself needs nothing. Tools you approved from the console's own list stay approved.
+
+### Fixed
+- **An approved tool with a `$ref` in its schema can be used** (#109). FastMCP inlines `$ref` in `tools/list`, and that is the definition MCP Gate approves, but the hooks file hashed the definition from before that step. A tool with, for example, a list of objects as a parameter was hidden or refused after its approval, and `MCPGateScopeGate` sent no step-up challenge for it. Nothing unapproved was let through.
+
 ## [1.7.1] — 2026-12-24
 
 ### Upgrade
