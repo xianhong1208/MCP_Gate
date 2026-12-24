@@ -645,6 +645,28 @@ export const byoApi = {
     return request(`/api/byo-mcp/${encodeURIComponent(definitionId)}`, { method: 'DELETE' })
   },
 
+  /** Fix the version of a definition that has none; a running server uses it from its next start */
+  async pin(definitionId) {
+    return request(`/api/byo-mcp/${encodeURIComponent(definitionId)}/pin`, { method: 'POST' })
+  },
+
+  /** Look for a newer version now; the answer is the definition, with `available` when there is one */
+  async check(definitionId) {
+    return request(`/api/byo-mcp/${encodeURIComponent(definitionId)}/check`, { method: 'POST' })
+  },
+
+  /** version: the one the person saw (409 when another one is on offer by now) */
+  async upgrade(definitionId, version) {
+    return request(`/api/byo-mcp/${encodeURIComponent(definitionId)}/upgrade`, {
+      method: 'POST',
+      body: JSON.stringify({ version }),
+    })
+  },
+
+  async rollback(definitionId) {
+    return request(`/api/byo-mcp/${encodeURIComponent(definitionId)}/rollback`, { method: 'POST' })
+  },
+
   /** body: { name?, env_vars?, port?, auto_start? } */
   async deploy(definitionId, body = {}) {
     return request(`/api/byo-mcp/${encodeURIComponent(definitionId)}/deploy`, {

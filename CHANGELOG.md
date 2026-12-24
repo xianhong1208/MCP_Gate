@@ -6,14 +6,18 @@ All notable changes to MCP Gate (formerly MCP Center) are documented here. The f
 
 ### Upgrade
 - The migration runs on start and adds one table, `mcp_server_versions`. It changes no existing table.
-- Bring-your-own servers you already have start as before and are not pinned. Pin one with `POST /api/byo-mcp/{id}/pin`: this takes the version that is current when you call it. Restart the server to run it.
+- Bring-your-own servers you already have start as before and are not pinned. **Pin version** on the Marketplace card takes the version that is current at that moment; restart the server to run it.
 
 ### Added
 - **A bring-your-own server keeps the version it was created with** (#47). For an `npx` or `uvx` command, MCP Gate asks npm or PyPI for the current version when the server is created and starts that version every time. It also stores the date and passes it to the package manager (`NPM_CONFIG_BEFORE`, `UV_EXCLUDE_NEWER`), so the server's own dependencies do not move either. The stored command does not change. If npm or PyPI cannot be asked, or does not know the package, the server is created without a pin. A command that does not name one package from npm or PyPI (`node`, `python`, a git address) cannot be pinned; `pin_blocked` in `GET /api/byo-mcp` gives the reason.
+- **The Marketplace card of a bring-your-own server shows its version** (#47): what it is pinned to and when that was published, a newer version with a link to its package page, and buttons to pin, check, upgrade and go back one version. When a version cannot be pinned the card says why, and when a new version does not start the reason stays on the card.
 - **Newer versions are found daily and applied by a person** (#47). MCP Gate looks for newer versions of pinned bring-your-own servers once a day and shows them with their publication date; it never installs one by itself. `POST /api/byo-mcp/{id}/upgrade` applies the version you saw and restarts the server; if it does not start, the old version runs again. `POST /api/byo-mcp/{id}/rollback` goes back one step and `POST /api/byo-mcp/{id}/check` looks right away. After an upgrade, new and changed tools wait for approval. See [Versions of bring-your-own servers](docs/deploy.md#versions-of-bring-your-own-servers).
 
 ### Changed
 - The service description of a newly deployed bring-your-own server shows the command as you wrote it, without the pinned version (#47).
+
+### Fixed
+- On a narrow screen a notification no longer runs off the left edge (#47).
 
 ## [1.7.2] — 2026-12-24
 
