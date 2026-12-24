@@ -15,14 +15,14 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from typing import NamedTuple, Optional
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 import httpx
 
 from db.models import local_now
 from src.adapters import AlertChannelAdapter
 from src.alerts import messages
-from src.discovery.scanner import ScannerResolveError, ScannerSSRFError, _resolve_validated_ip
+from src.discovery.scanner import ScannerResolveError, ScannerSSRFError, _resolve_validated_ips
 from src.logging import get_logger
 from src.oauth.service import issuer
 
@@ -46,24 +46,35 @@ def _client() -> httpx.Client:
 
 def post(url: str, request: messages.Request) -> Optional[str]:
     """Send one request; None when the channel took it, else an error code. The name is resolved and checked once, and
-    the connection goes to that address (local networks are allowed, cloud metadata addresses are not)."""
-    parts = urlsplit(url)
+    the connection goes to one of those addresses (local networks are allowed, cloud metadata addresses are not). The
+    next address is tried only when no connection was made: after that the channel may already have the message."""
+    parts, deadline = urlsplit(url), time.monotonic() + CHANNEL_SECONDS
     try:
-        address = _resolve_validated_ip(parts.hostname)
-        host = f"[{address}]" if ":" in address else address
-        pinned = parts._replace(netloc=f"{host}:{parts.port}" if parts.port else host).geturl()
-        with _client() as http, http.stream("POST", pinned, content=request.body,
-                                            headers={**request.headers, "Host": parts.netloc},
-                                            extensions={"sni_hostname": parts.hostname}) as response:
-            return None if response.is_success else f"http_{response.status_code}"
+        addresses = _resolve_validated_ips(parts.hostname)
     except ScannerResolveError:
         return "host_not_found"
     except ScannerSSRFError:
         return "address_refused"
-    except httpx.TimeoutException:
-        return "timeout"
-    except httpx.TransportError:
-        return "connection_failed"
+    for address in addresses:
+        error, connected = _post_to(address, parts, request)
+        if connected or time.monotonic() >= deadline:
+            break
+    return error
+
+
+def _post_to(address: str, parts: SplitResult, request: messages.Request) -> tuple[Optional[str], bool]:
+    """The error code, or None, and whether a connection was made."""
+    host = f"[{address}]" if ":" in address else address
+    pinned = parts._replace(netloc=f"{host}:{parts.port}" if parts.port else host).geturl()
+    try:
+        with _client() as http, http.stream("POST", pinned, content=request.body,
+                                            headers={**request.headers, "Host": parts.netloc},
+                                            extensions={"sni_hostname": parts.hostname}) as response:
+            return (None if response.is_success else f"http_{response.status_code}"), True
+    except httpx.TimeoutException as e:
+        return "timeout", not isinstance(e, httpx.ConnectTimeout)
+    except httpx.TransportError as e:
+        return "connection_failed", not isinstance(e, httpx.ConnectError)
 
 
 def _send(channel, events: list, base: str) -> Outcome:

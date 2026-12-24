@@ -405,7 +405,7 @@ MCP Gate 每分鐘檢查一組內建規則,發現狀況就開一筆警示。狀�
 - **API**(需要管理台 session,變更會寫入稽核):`GET` 與 `POST /api/alerts/channels`,內容為 `{"name", "type", "url", "enabled"}`;`PUT /api/alerts/channels/{id}` 內容為 `{"name", "enabled"}`,要換網址再加 `url`;`DELETE /api/alerts/channels/{id}`;`POST /api/alerts/channels/{id}/test` 送出測試訊息,回傳 `{"error": null}` 或錯誤代碼。最多 20 個管道。
 - **Discord、Slack、Teams 的網址等同密碼。** 網址加密儲存,API、稽核紀錄與伺服器 log 只顯示主機名稱,最多再加末 4 碼。
 - **訊息內容。** 等待中的警示會合成一則送到聊天頻道,最多 12 行,並註明還有幾筆。`calls_dropped` 與 `token_replay` 沒有解除訊息。關掉規則不會送出訊息。
-- **管道送不出去時**,MCP Gate 會在 1、2、4 分鐘後再試,依此類推,間隔最長一小時,滿 24 小時就放棄該則訊息。`last_error` 是代碼:`http_404` 等狀態碼、`timeout`、`connection_failed`、`host_not_found`、`address_refused`(雲端 metadata 或保留位址)、`internal`(請看伺服器 log)。不會跟隨轉址,也不使用 `HTTP_PROXY` / `HTTPS_PROXY`。
+- **管道送不出去時**,MCP Gate 會在 1、2、4 分鐘後再試,依此類推,間隔最長一小時,滿 24 小時就放棄該則訊息。`last_error` 是代碼:`http_404` 等狀態碼、`timeout`、`connection_failed`、`host_not_found`、`address_refused`(雲端 metadata 或保留位址)、`internal`(請看伺服器 log)。主機名稱有多個位址時,連不上就會改試下一個。不會跟隨轉址,也不使用 `HTTP_PROXY` / `HTTPS_PROXY`。
 
 **接收 webhook。** 每個事件是一次 `POST`:
 

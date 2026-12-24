@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import json
 import logging
+import socket
 import threading
 import time
 import uuid
@@ -51,7 +52,7 @@ class Net:
 def net(monkeypatch):
     net = Net()
     monkeypatch.setattr(sender, "_client", lambda: httpx.Client(transport=httpx.MockTransport(net)))
-    monkeypatch.setattr(sender, "_resolve_validated_ip", lambda host: "203.0.113.7")
+    monkeypatch.setattr(sender, "_resolve_validated_ips", lambda host: ["203.0.113.7"])
     return net
 
 
@@ -443,9 +444,58 @@ def test_the_connection_goes_to_the_checked_address(owner_client, net):
     assert request.extensions["sni_hostname"] == "chat.example.com"
 
 
+def _resolve_to(monkeypatch, name, *addresses):
+    real = socket.getaddrinfo
+    monkeypatch.setattr(socket, "getaddrinfo", lambda host, *a, **k: (
+        [(socket.AF_INET6 if ":" in ip else socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, 0)) for ip in addresses]
+        if host == name else real(host, *a, **k)))
+
+
+@pytest.mark.parametrize("failure, tried, code", [
+    (httpx.ConnectError(CHAT_URL), ["2001:db8::7", "203.0.113.7"], None),
+    (httpx.ConnectTimeout(CHAT_URL), ["2001:db8::7", "203.0.113.7"], None),
+    (httpx.ReadTimeout(CHAT_URL), ["2001:db8::7"], "timeout"),  # it may have the message: no second copy
+    (httpx.RemoteProtocolError(CHAT_URL), ["2001:db8::7"], "connection_failed")])
+def test_the_next_address_is_tried_only_when_no_connection_was_made(owner_client, monkeypatch, failure, tried, code):
+    hosts = []
+
+    def answer(request):
+        hosts.append(request.url.host)
+        if len(hosts) == 1:
+            raise failure
+        return httpx.Response(200)
+    monkeypatch.setattr(sender, "_client", lambda: httpx.Client(transport=httpx.MockTransport(answer)))
+    _resolve_to(monkeypatch, "chat.example.com", "2001:db8::7", "2001:db8::7", "203.0.113.7")
+    channel = _add(owner_client, "slack", "https://chat.example.com/hook")
+    assert owner_client.post(f"/api/alerts/channels/{channel['id']}/test").json() == {"error": code}
+    assert hosts == tried
+
+
+def test_one_forbidden_address_refuses_the_whole_name(owner_client, monkeypatch):
+    monkeypatch.setattr(sender, "_client", lambda: pytest.fail("connected"))
+    _resolve_to(monkeypatch, "chat.example.com", "203.0.113.7", "169.254.169.254")
+    channel = _add(owner_client, "slack", "https://chat.example.com/hook")
+    assert owner_client.post(f"/api/alerts/channels/{channel['id']}/test").json() == {"error": "address_refused"}
+
+
+def test_addresses_that_do_not_answer_cannot_hold_a_channel_for_long(owner_client, monkeypatch):
+    clock, hosts = [0.0], []
+
+    def silent(request):
+        hosts.append(request.url.host)
+        clock[0] += sender.TIMEOUT
+        raise httpx.ConnectTimeout(CHAT_URL)
+    monkeypatch.setattr(sender.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(sender, "_client", lambda: httpx.Client(transport=httpx.MockTransport(silent)))
+    monkeypatch.setattr(sender, "_resolve_validated_ips", lambda host: [f"203.0.113.{n}" for n in range(1, 21)])
+    assert sender.post("https://chat.example.com/hook", messages.Request([], b"{}", {})) == "timeout"
+    assert len(hosts) == sender.CHANNEL_SECONDS / sender.TIMEOUT
+
+
 def test_a_real_receiver_and_no_redirect(owner_client, monkeypatch):
     """Over a real connection, with a proxy in the environment that must not be used."""
     monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")
+    _resolve_to(monkeypatch, "localhost", "::1", "127.0.0.1")  # the receiver listens on IPv4 only
     seen = []
 
     class Handler(BaseHTTPRequestHandler):
