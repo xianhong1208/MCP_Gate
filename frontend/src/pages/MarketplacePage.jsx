@@ -29,6 +29,8 @@ import {
   Field, Input, Textarea, SearchInput, Dialog, DialogBody, DialogFooter, DescriptionList,
 } from '../components/ui'
 import CodeBlock from '../components/CodeBlock'
+import ServerVersion from '../components/ServerVersion'
+import { relativeTimeParts } from '../utils/format'
 
 
 // ---------- Install Modal ----------
@@ -287,7 +289,7 @@ function StatusBadge({ state }) {
 
 function CatalogCard({ entry, process, canInstall, canControl, canDelete,
                       onInstall, onInstallImage, onDeployCustom, onDeleteCustom, onShowLogs, onStart, onStop,
-                      onUninstall, onShowInfo, actionLoading, stageText }) {
+                      onUninstall, onShowInfo, actionLoading, stageText, versionNotice, versionActions }) {
   const { t } = useTranslation()
   const installed = !!process               // deployed (a process exists)
   const isCustom = !!entry.isCustom         // custom (BYO) definition
@@ -323,6 +325,18 @@ function CatalogCard({ entry, process, canInstall, canControl, canDelete,
       <div className="mb-1 truncate font-mono text-xs text-subtle-foreground">
         {isCustom ? entry.description : `${entry.docker?.image}:${entry.docker?.tag}`}
       </div>
+
+      {isCustom && (
+        <ServerVersion
+          definition={entry.definition}
+          notice={versionNotice}
+          disabled={busy || !canControl}
+          onPin={() => versionActions.pin(entry, process)}
+          onCheck={() => versionActions.check(entry, process)}
+          onUpgrade={() => versionActions.upgrade(entry, process)}
+          onRollback={() => versionActions.rollback(entry, process)}
+        />
+      )}
 
       {!installed && isCustom && (
         <div className="mb-4 text-xs text-muted-foreground">
@@ -470,6 +484,7 @@ export default function MarketplacePage() {
   const [byoDeployTarget, setByoDeployTarget] = useState(null)  // ask for env values on redeploy
   const [logsTarget, setLogsTarget] = useState(null)            // view container logs
   const [actionLoading, setActionLoading] = useState(null) // process.id currently being acted on
+  const [versionNotices, setVersionNotices] = useState({})  // entry.id -> outcome of its last version change
   const [progress, setProgress] = useState({})          // key -> current stage (polled from /api/managed/progress)
 
   // Single tenant: any logged-in user is the admin, so every action is available
@@ -683,6 +698,100 @@ export default function MarketplacePage() {
     }
   }
 
+  // ----- Versions of custom servers (#47) -----
+
+  // One version action on one card. `run` does the work; what it returns ({ tone, text, serviceId? }) stays on the card.
+  const runVersionAction = async (entry, process, failedText, run) => {
+    setActionLoading(process?.id || entry.id)
+    setVersionNotices((n) => ({ ...n, [entry.id]: null }))
+    let notice = null
+    try {
+      notice = await run()
+    } catch (err) {
+      // On the card, not in a toast: it can hold the output of a server that did not start
+      notice = { tone: 'danger', text: err.message || failedText }
+    } finally {
+      await loadData({ silent: true })
+      setVersionNotices((n) => ({ ...n, [entry.id]: notice }))
+      setActionLoading(null)
+    }
+  }
+
+  const changeVersion = (entry, process, call) =>
+    runVersionAction(entry, process, t('marketplace.version.changeFailed'), async () => {
+      const { definition, restarted, tools_pending: n } = await call()
+      const { version } = definition.pinned
+      toast.success(t(restarted ? 'marketplace.version.changed' : 'marketplace.version.changedStopped', { name: entry.name, version }))
+      if (!restarted || n === 0) return null
+      return {
+        tone: 'warning',
+        text: n === null ? t('marketplace.version.toolsUnread', { version }) : t('marketplace.version.toolsPending', { n }),
+        serviceId: process?.service_id,
+      }
+    })
+
+  const versionActions = {
+    pin: async (entry, process) => {
+      let pinned = null
+      await runVersionAction(entry, process, t('marketplace.version.pinFailed'), async () => {
+        pinned = (await byoApi.pin(entry.definitionId)).pinned
+        toast.success(t('marketplace.version.pinned', { name: entry.name, version: pinned.version }))
+        return null
+      })
+      if (!pinned || process?.actual_state !== 'running') return
+      const restart = await confirm({
+        title: t('marketplace.version.restartTitle'),
+        message: t('marketplace.version.restartMessage', { name: entry.name, version: pinned.version }),
+        confirmText: t('marketplace.version.restartConfirm'),
+        cancelText: t('marketplace.version.restartLater'),
+        type: 'info',
+      })
+      if (restart) await handleStart(process)      // starting a running server restarts it
+    },
+
+    check: (entry, process) =>
+      runVersionAction(entry, process, t('marketplace.version.checkFailed'), async () => {
+        const { available } = await byoApi.check(entry.definitionId)
+        if (available) toast.info(t('marketplace.version.found', { name: entry.name, version: available.version }))
+        else toast.success(t('marketplace.version.upToDate', { name: entry.name }))
+        return null
+      }),
+
+    upgrade: async (entry, process) => {
+      const { pinned, available } = entry.definition
+      const names = { name: entry.name, from: pinned.version, to: available.version }
+      const ago = relativeTimeParts(available.published_at)
+      const published = ago
+        ? t('marketplace.version.published', { ago: t(`common.relative.${ago.key}`, { n: ago.n }) })
+        : t('marketplace.version.publishedUnknown')
+      const lines = [t('marketplace.version.upgradeMessage', { ...names, published })]
+      if (process?.desired_state === 'running') lines.push(t('marketplace.version.upgradeRunning', names))
+      else lines.push(t('marketplace.version.upgradeStopped', names))
+      lines.push(t('marketplace.version.upgradeTools'))
+      const ok = await confirm({
+        title: t('marketplace.version.upgradeTitle', names),
+        message: lines.join('\n\n'),
+        confirmText: t('marketplace.version.upgrade'),
+        type: 'info',
+      })
+      if (ok) await changeVersion(entry, process, () => byoApi.upgrade(entry.definitionId, available.version))
+    },
+
+    rollback: async (entry, process) => {
+      const { pinned, previous } = entry.definition
+      const names = { name: entry.name, from: pinned.version, to: previous.version }
+      const lines = [t('marketplace.version.rollbackMessage', names)]
+      if (process?.desired_state === 'running') lines.push(t('marketplace.version.rollbackRunning'))
+      const ok = await confirm({
+        title: t('marketplace.version.rollbackTitle', names),
+        message: lines.join('\n\n'),
+        confirmText: t('marketplace.version.rollbackConfirm'),
+        type: 'info',
+      })
+      if (ok) await changeVersion(entry, process, () => byoApi.rollback(entry.definitionId))
+    },
+  }
+
   // Custom (BYO) definitions must also appear in the marketplace list, otherwise they vanish after deploying
   // and only show up on the Services page. Convert them to the catalog entry shape to share the card.
   const customEntries = byoDefs.map((d) => ({
@@ -692,6 +801,7 @@ export default function MarketplacePage() {
     category: 'custom',
     isCustom: true,
     definitionId: d.id,
+    definition: d,
     envSchema: d.env_schema || [],
     docker: { image: d.command, tag: '' },
     // Custom entries skip the "install image" step (the base image is a platform prerequisite)
@@ -763,6 +873,8 @@ export default function MarketplacePage() {
               onUninstall={handleUninstall}
               onShowInfo={setInfoTarget}
               actionLoading={actionLoading}
+              versionNotice={versionNotices[entry.id]}
+              versionActions={versionActions}
               stageText={stageTextFor(entry, processForCatalog(entry.id))}
             />
           ))}

@@ -51,7 +51,7 @@ export function ToastProvider({ children }) {
       {children}
 
       {/* Toast container */}
-      <div className="pointer-events-none fixed bottom-4 right-4 z-[100] flex w-full max-w-sm flex-col gap-2">
+      <div className="pointer-events-none fixed bottom-4 right-4 z-[100] flex w-[calc(100vw-2rem)] max-w-sm flex-col gap-2">
         {toasts.map((t) => {
           const config = toastConfig[t.type] || toastConfig.info
           const Icon = config.icon
