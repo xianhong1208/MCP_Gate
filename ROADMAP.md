@@ -40,6 +40,8 @@ services can no longer share one audience.
 
 **1.6.0 (2026-11-30), who may call what.** Tools go into scopes (bundles), and rules deny tools to a personal access token, client, user or group, or limit them to a set of tools. The rules reach each server in the tool policy feed and the FastMCP middleware enforces them there, so no request goes through MCP Gate. A call that lacks a scope gets a step-up challenge (`WWW-Authenticate: … scope=`) and the consent page lists the tools each scope unlocks. The console has an Access tab per server and Bundles and Groups pages; Inspect as shows which tools a token may and may not call, and a What if form checks a subject before anything is issued.
 
+**1.7.0 (2026-12-24), see every call.** Servers report their tool calls through a FastMCP middleware: tool, caller, outcome and time, never arguments or results. The console lists and exports them and shows the error rate and latency of each tool. Quotas limit calls per minute and per day, and your servers enforce them. OpenTelemetry export sends calls and MCP Gate's own metrics to your monitoring system. Alerts for ten built-in rules go to the console, Discord, Slack, Teams or a signed webhook.
+
 See [CHANGELOG.md](CHANGELOG.md) for the details.
 
 ## How the next versions fit together
@@ -56,7 +58,6 @@ MCP Gate will govern two kinds of server from one console:
 
 | Version | What you get |
 |---|---|
-| **1.7: see every call** | An audit of tool calls (tool, caller, result and time; arguments are not recorded by default). Latency and errors per tool. Quotas. OpenTelemetry export. Alerts. |
 | **1.8: catalog and supply chain** | The Marketplace syncs with the official MCP Registry. Server versions are pinned, and an upgrade is reviewed before it runs. Image signatures are checked. Sandbox limits for the servers MCP Gate runs. |
 | **1.9: a proxy for third-party servers** | An opt-in proxy at `/mcp/<bundle>`, **off by default**, for servers you cannot change. It reaches the upstream server with token exchange or stored upstream credentials, never by passing the client's token through. |
 
