@@ -66,3 +66,4 @@ MCP Gate will govern two kinds of server from one console:
 - **Several hosts** for the orchestrator: a host registry and a remote agent (#2).
 - **GitHub and Google sign-in verified against live OAuth apps** (#1).
 - **REST → MCP:** wrap an existing REST API as an MCP server (#51).
+- **Servers without network,** or with a list of allowed hosts, for the containers MCP Gate starts (#118).

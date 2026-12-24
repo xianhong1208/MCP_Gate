@@ -57,3 +57,4 @@ MCP Gate 會在同一個管理台管兩種 server:
 - orchestrator 支援**多台主機**:主機登錄與遠端 agent(#2)。
 - **GitHub 與 Google 登入在真實 OAuth app 上驗證**(#1)。
 - **REST → MCP:** 把現有的 REST API 包成 MCP server(#51)。
+- **不給網路的 server:** MCP Gate 啟動的容器可以不連網,或只能連到允許的主機(#118)。
