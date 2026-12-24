@@ -166,6 +166,16 @@ A server started with `npx` or `uvx` keeps the version that was current when you
 
 The pin is the version plus a date. npm (`NPM_CONFIG_BEFORE`) and uv (`UV_EXCLUDE_NEWER`) ignore everything published after that date, dependencies included. A private registry has to report publication dates for this to work. MCP Gate itself always asks the public npm and PyPI.
 
+**Newer versions.** Once a day, and about five minutes after it starts, MCP Gate asks whether a pinned server has a newer version. It installs nothing. `GET /api/byo-mcp` shows the version in `available`, with the date it was published; `POST /api/byo-mcp/{id}/check` looks right away. If the command names a tag (`@next`), MCP Gate follows that tag, otherwise the newest release.
+
+**Upgrade.** `POST /api/byo-mcp/{id}/upgrade` with `{"version": "<the version in available>"}` switches the server and restarts it if it is running. If the new version does not start, MCP Gate starts the old one again and answers with the reason. A stopped server uses the new version at its next start. The server is down during the restart, so calls made then fail.
+
+**Tools after an upgrade.** MCP Gate reads the tool list again, and new or changed tools wait for approval (`tools_pending` in the answer). The console shows and reports them, but a server that MCP Gate runs has no hooks file: it serves its pending tools to clients all the same. Read what changed in a version before you apply it.
+
+**One step back.** `POST /api/byo-mcp/{id}/rollback` returns to the version from before the last upgrade, with its date. MCP Gate keeps one earlier version. Data that the newer version wrote stays as it is.
+
+An update to a dependency alone is not reported: dependencies move with the date of the next version you apply.
+
 ### Without Docker
 
 Set `MCP_RUNTIME=process` to run bring-your-own servers as local subprocesses instead of containers. MCP Gate then needs only `supergateway` on its `PATH` (`npm install -g supergateway`, or point `MCP_SUPERGATEWAY_BIN` at it) plus whatever the servers themselves need (`npx`, `uvx`, …). Each server gets a pid file and a log file under `MCP_PROCESS_LOG_DIR` (default `data/managed`), so a restarted MCP Gate finds, reads and stops servers it did not start itself. Catalog entries are Docker images and stay unavailable in this mode. `MCP_RUNTIME=auto` picks Docker when the daemon answers and falls back to the process runtime otherwise; `GET /api/managed/runtime` shows which one is active and whether it can start anything.

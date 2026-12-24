@@ -1083,6 +1083,8 @@ class ManagedMcpProcess(Base):
 
 
 SERVER_VERSION_CURRENT = "current"      # what the server starts with
+SERVER_VERSION_AVAILABLE = "available"  # newer; a person has to apply it
+SERVER_VERSION_PREVIOUS = "previous"    # what ran before the last upgrade: one step back
 
 
 class McpServerVersion(Base):
@@ -1101,6 +1103,7 @@ class McpServerVersion(Base):
     version = Column(String(64), nullable=False)
     # npm / pypi. Text on purpose: it is handed to npm and uv as it is, and must not move with the host's timezone
     as_of = Column(String(20), nullable=True)
+    published_at = Column(String(20), nullable=True)       # same form as as_of; None: the index did not say
     digest = Column(String(80), nullable=True)             # oci: the image content, "sha256:..."
     state = Column(String(16), nullable=False)
     found_at = Column(DateTime, default=local_now, nullable=False)
@@ -1113,6 +1116,8 @@ class McpServerVersion(Base):
             "package_name": self.package_name,
             "version": self.version,
             "as_of": self.as_of,
+            "published_at": self.published_at,
+            "found_at": format_datetime(self.found_at),
             "applied_at": format_datetime(self.applied_at),
             "applied_by": self.applied_by,
         }
@@ -1137,6 +1142,14 @@ class UserMcpDefinition(Base):
     @property
     def current_version(self) -> "McpServerVersion | None":
         return next((v for v in self.versions if v.state == SERVER_VERSION_CURRENT), None)
+
+    @property
+    def available_version(self) -> "McpServerVersion | None":
+        return max((v for v in self.versions if v.state == SERVER_VERSION_AVAILABLE), key=lambda v: v.found_at, default=None)
+
+    @property
+    def previous_version(self) -> "McpServerVersion | None":
+        return max((v for v in self.versions if v.state == SERVER_VERSION_PREVIOUS), key=lambda v: v.applied_at, default=None)
 
     def get_args(self) -> list:
         return _json_list(self.args_json)

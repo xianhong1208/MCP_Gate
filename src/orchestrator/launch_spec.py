@@ -38,6 +38,7 @@ class LaunchSpec:
     run_flags: List[str] = field(default_factory=list)     # docker run flag tokens
     entrypoint_args: List[str] = field(default_factory=list)  # http: image entrypoint args
     stdio_command: List[str] = field(default_factory=list)    # stdio-BYO: inner MCP command tokens
+    written_command: List[str] = field(default_factory=list)  # stdio-BYO: the command as its owner wrote it
     env: Dict[str, str] = field(default_factory=dict)      # set by the pinned version; wins over the server's own
 
 
@@ -88,6 +89,7 @@ def resolve_launch_spec(db, process: ManagedMcpProcess) -> LaunchSpec:
             container_port=definition.container_port or 8000,
             run_flags=(process.image_args or "--rm").split(),
             stdio_command=inner,
+            written_command=[definition.command] + definition.get_args(),
             env=env,
         )
 

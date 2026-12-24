@@ -19,6 +19,9 @@ Endpoints:
   GET  /api/byo-mcp                       List BYO definitions
   DELETE /api/byo-mcp/{id}                Delete a BYO definition (refused while it is deployed)
   POST /api/byo-mcp/{id}/pin              Fix the version of a definition created without one (from its next start on)
+  POST /api/byo-mcp/{id}/check            Look for a newer version now (the scheduler does it once a day)
+  POST /api/byo-mcp/{id}/upgrade          Apply the version on offer; the old one runs again if it does not start
+  POST /api/byo-mcp/{id}/rollback         Go back to the version from before the last upgrade
   POST /api/byo-mcp/{id}/deploy           Deploy a BYO definition as a managed process
 
 Runtime failures: when the runtime itself is unreachable (Docker daemon down, supergateway missing) the
@@ -34,19 +37,22 @@ from __future__ import annotations
 
 import asyncio
 import re
+from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
 from db import get_db
-from src.adapters import BYODefinitionAdapter, ManagedMcpProcessAdapter
+from src.adapters import BYODefinitionAdapter, ManagedMcpProcessAdapter, MCPToolAdapter, ServiceAdapter
 from src.adapters.exceptions import AdapterError
-from db.models import AdminUser, ManagedMcpProcess
+from db.models import SERVER_VERSION_AVAILABLE, SERVER_VERSION_PREVIOUS, AdminUser, ManagedMcpProcess
 from src.api.schemas import (
     ByoCreateRequest,
     ByoDefinitionInfo,
     ByoDeployRequest,
     ByoListResponse,
+    ByoUpgradeRequest,
+    ByoVersionChangeResponse,
     ManagedActionResponse,
     ManagedInstallRequest,
     ManagedListResponse,
@@ -67,15 +73,18 @@ from src.audit import (
     AuditStatus,
     ResourceType,
 )
+from src.discovery.health_monitor import resolve_service_auth_token
+from src.discovery.scanner import get_scanner
 from src.identity import get_current_user
 from src.logging import get_logger
 from src.marketplace.loader import get_catalog_loader
-from src.marketplace import package_index
+from src.marketplace import package_index, versions
 from src.marketplace.schema import CatalogEntry
 from src.marketplace.secret_mask import mask_argv
 from src.orchestrator.launch_spec import MCP_RUNTIME_IMAGE, is_user_source, user_source_id
 from src.orchestrator.manager import OrchestratorError, RuntimeUnavailable, error_text, get_orchestrator
 from src.orchestrator.progress import catalog_key, get_progress_registry
+from src.orchestrator.version_change import VersionChangeFailed, change_version
 from src.utils.field_limits import FieldTooLongError, check_max_length, column_limit
 
 logger = get_logger("api.managed")
@@ -457,7 +466,20 @@ def _byo_info(definition) -> ByoDefinitionInfo:
     return ByoDefinitionInfo(**dict(
         definition.to_dict(), args=mask_argv(definition.get_args()), pinned=pin.to_dict() if pin else None,
         pin_blocked=ref if isinstance(ref, str) else None,
+        **{name: row.to_dict() for name, row in (("available", definition.available_version),
+                                                 ("previous", definition.previous_version)) if row},
     ))
+
+
+def _index_http_exc(e: package_index.PackageIndexError, package: str) -> HTTPException:
+    if isinstance(e, package_index.PackageNotFoundError):
+        return HTTPException(status_code=404, detail={
+            "error": "byo.package_not_found", "params": {"package": package}, "fallback": str(e),
+        })
+    return HTTPException(status_code=502, detail={
+        "error": "byo.package_index_failed", "params": {"reason": str(e)},
+        "fallback": f"The package index could not be asked: {e}",
+    })
 
 
 @router.post("/api/byo-mcp", response_model=ByoDefinitionInfo, tags=["Managed MCP"])
@@ -489,7 +511,7 @@ async def create_byo_definition(
         ref = BYODefinitionAdapter.package_ref(definition)
         if not isinstance(ref, str):
             try:
-                resolved = await asyncio.to_thread(package_index.resolve, ref)
+                resolved = await asyncio.to_thread(versions.resolve_dated, ref)
                 version = BYODefinitionAdapter.pin(db, definition, resolved, current_user.audit_name).version
             except package_index.PackageIndexError as e:
                 logger.warning(f"Custom server {definition.name} is not pinned: {e}")
@@ -529,16 +551,9 @@ async def pin_byo_definition(
                 "fallback": f"The version of this server cannot be pinned ({ref})",
             })
         try:
-            resolved = await asyncio.to_thread(package_index.resolve, ref)
-        except package_index.PackageNotFoundError as e:
-            raise HTTPException(status_code=404, detail={
-                "error": "byo.package_not_found", "params": {"package": ref.name}, "fallback": str(e),
-            })
+            resolved = await asyncio.to_thread(versions.resolve_dated, ref)
         except package_index.PackageIndexError as e:
-            raise HTTPException(status_code=502, detail={
-                "error": "byo.package_index_failed", "params": {"reason": str(e)},
-                "fallback": f"The package index could not be asked: {e}",
-            })
+            raise _index_http_exc(e, ref.name)
         pin = BYODefinitionAdapter.pin(db, definition, resolved, current_user.audit_name)
     except AdapterError as e:
         raise _adapter_http_exc(e)
@@ -556,6 +571,108 @@ async def pin_byo_definition(
                  "version": pin.version, "as_of": pin.as_of},
     )
     return _byo_info(definition)
+
+
+def _pinned_definition(db: Session, definition_id: str):
+    definition = BYODefinitionAdapter.get_existing(db, definition_id)
+    if definition.current_version is None:
+        raise HTTPException(status_code=409, detail={
+            "error": "byo.not_pinned", "params": {}, "fallback": "This server's version is not pinned",
+        })
+    return definition
+
+
+@router.post("/api/byo-mcp/{definition_id}/check", response_model=ByoDefinitionInfo, tags=["Managed MCP"])
+async def check_byo_version(definition_id: str, db: Session = Depends(get_db), _: AdminUser = Depends(get_current_user)):
+    """Ask npm or PyPI now whether a pinned server has a newer version. Nothing is installed: `available` shows it."""
+    try:
+        definition = _pinned_definition(db, definition_id)
+        await asyncio.to_thread(versions.look_for_newer, db, definition)
+    except AdapterError as e:
+        raise _adapter_http_exc(e)
+    except package_index.PackageIndexError as e:
+        raise _index_http_exc(e, definition.current_version.package_name)
+    return _byo_info(definition)
+
+
+@router.post("/api/byo-mcp/{definition_id}/upgrade", response_model=ByoVersionChangeResponse, tags=["Managed MCP"])
+async def upgrade_byo_version(definition_id: str, body: ByoUpgradeRequest, http_request: Request,
+                              db: Session = Depends(get_db), current_user: AdminUser = Depends(get_current_user)):
+    """Apply the version on offer and restart the server if it is running. If the new version does not start, the old one
+    is started again. New and changed tools wait for approval."""
+    try:
+        definition = _pinned_definition(db, definition_id)
+        target = definition.available_version
+        if target is None or target.version != body.version:
+            raise BYODefinitionAdapter.version_not_offered(body.version)
+    except AdapterError as e:
+        raise _adapter_http_exc(e)
+    return await _change_byo_version(db, http_request, current_user, definition, target,
+                                     demote_to=SERVER_VERSION_PREVIOUS, action="upgrade_byo_version")
+
+
+@router.post("/api/byo-mcp/{definition_id}/rollback", response_model=ByoVersionChangeResponse, tags=["Managed MCP"])
+async def rollback_byo_version(definition_id: str, http_request: Request, db: Session = Depends(get_db),
+                               current_user: AdminUser = Depends(get_current_user)):
+    """Go back to the version from before the last upgrade, one step only. The version left behind is on offer again."""
+    try:
+        definition = _pinned_definition(db, definition_id)
+    except AdapterError as e:
+        raise _adapter_http_exc(e)
+    target = definition.previous_version
+    if target is None:
+        raise HTTPException(status_code=409, detail={
+            "error": "byo.no_previous_version", "params": {}, "fallback": "There is no earlier version to go back to",
+        })
+    return await _change_byo_version(db, http_request, current_user, definition, target,
+                                     demote_to=SERVER_VERSION_AVAILABLE, action="rollback_byo_version")
+
+
+async def _change_byo_version(db: Session, http_request: Request, user: AdminUser, definition, target, *, demote_to: str,
+                              action: str) -> ByoVersionChangeResponse:
+    kept, version, failure, process = definition.current_version.version, target.version, None, None
+    try:
+        process = await asyncio.to_thread(change_version, db, get_orchestrator(), definition, target,
+                                          demote_to=demote_to, actor=user.audit_name)
+    except AdapterError as e:
+        raise _adapter_http_exc(e)
+    except VersionChangeFailed as e:
+        failure = e
+    AuditService.log_from_request(
+        db=db, request=http_request,
+        action=AuditAction.UPDATE_SERVICE,
+        resource_type=ResourceType.SERVICE,
+        status=AuditStatus.FAILURE if failure else AuditStatus.SUCCESS,
+        resource_id=str(definition.id),
+        actor_type=ActorType.ADMIN,
+        actor_id=str(user.id),
+        actor_name=user.audit_name,
+        details={"action": action, "name": definition.name, "from": kept, "to": version,
+                 **({"error": str(failure), "restored": failure.restored} if failure else {})},
+    )
+    if failure:
+        raise HTTPException(status_code=500, detail={
+            "error": "byo.version_change_failed" if failure.restored else "byo.version_change_stuck",
+            "params": {"version": version, "kept": kept, "reason": str(failure)},
+            "fallback": f"Version {version} did not start: {failure}",
+        })
+    pending = await _sync_tools(db, process) if process is not None else None
+    return ByoVersionChangeResponse(definition=_byo_info(definition), restarted=process is not None, tools_pending=pending)
+
+
+async def _sync_tools(db: Session, process) -> Optional[int]:
+    """Read the restarted server's tools so that new and changed ones show up as pending. Returns how many do."""
+    service = ServiceAdapter.get_by_id(db, str(process.service_id))
+    try:
+        tools = await get_scanner().get_tools_list(
+            host=service.host, port=service.port, path=service.mcp_path, protocol=service.protocol,
+            auth_token=resolve_service_auth_token(db, service),
+        )
+    except Exception as e:
+        logger.warning(f"{service.name} runs its new version, but its tools could not be read: {e}")
+        return None
+    listed = MCPToolAdapter.sync_tools(db, str(service.id), [t.to_mcp() for t in tools])
+    return sum(t.state == "pending" for t in listed)
 
 
 @router.get("/api/byo-mcp", response_model=ByoListResponse, tags=["Managed MCP"])

@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -20,12 +20,17 @@ from src.adapters import (
 from src.alerts.deliver import deliver
 from src.alerts.evaluate import evaluate
 from src.config import Config
+from src.marketplace.versions import check_all
 
 logger = logging.getLogger(__name__)
 
 # How often the signing-key job runs: a published key takes over at most this late (the first token issued after
 # its activates_at promotes it sooner), and an automatic rotation is published at most this late
 KEY_JOB_MINUTES = 1
+
+# The daily look for newer versions of custom servers starts this long after MCP Gate does, so that an instance that never
+# runs for a whole day looks too
+VERSION_CHECK_DELAY_MINUTES = 5
 
 # Consecutive failed checks after which a service is "offline" rather than "error"
 OFFLINE_AFTER_FAILURES = 3
@@ -96,6 +101,10 @@ class CleanupScheduler:
         self.scheduler.add_job(self._signing_keys_task, IntervalTrigger(minutes=KEY_JOB_MINUTES),
                                id="signing_keys", name="Rotate, activate and delete signing keys (#30)",
                                replace_existing=True)
+        # Not a coroutine either: it waits for npm and PyPI
+        self.scheduler.add_job(self.check_versions, IntervalTrigger(days=1), id="check_versions",
+                               next_run_time=datetime.now(timezone.utc) + timedelta(minutes=VERSION_CHECK_DELAY_MINUTES),
+                               name="Look for newer versions of custom servers (#47)", replace_existing=True)
         if self.health_check_enabled:
             self.scheduler.add_job(self._health_check_task, IntervalTrigger(seconds=self.health_check_seconds),
                                    id="health_check", name="Check MCP service health", replace_existing=True)
@@ -176,6 +185,17 @@ class CleanupScheduler:
                 logger.error(f"Alerts: {step.__name__} failed: {type(e).__name__}: {e}")
             finally:
                 db.close()
+
+    @staticmethod
+    def check_versions() -> None:
+        db: Session = database.make_session()
+        try:
+            logger.info(f"Custom servers with a newer version: {check_all(db)}")
+        except Exception as e:
+            db.rollback()
+            logger.error(f"Looking for newer versions failed: {type(e).__name__}: {e}")
+        finally:
+            db.close()
 
     async def _signing_keys_task(self) -> Optional[dict]:
         db: Session = database.make_session()

@@ -280,10 +280,33 @@ class BYODefinitionAdapter(UserMcpDefinitionCRUD):
         try:
             return cls.add_current_version(
                 db, definition, package_type=ref.type, package_name=ref.name, version=resolved.version,
-                as_of=resolved.as_of, actor=actor,
+                as_of=resolved.as_of, published_at=resolved.published_at, actor=actor,
             )
         except ValueError:
             raise ConflictError(code="byo.already_pinned", fallback="This server's version is already pinned")
+
+    @classmethod
+    def offer_version(cls, db, definition, resolved):
+        """Offer ``resolved`` (package_index.Resolved) as the newer version, or nothing (None)."""
+        if resolved is None:
+            return cls.set_available_version(db, definition, version=None)
+        return cls.set_available_version(db, definition, version=resolved.version, as_of=resolved.as_of,
+                                         published_at=resolved.published_at)
+
+    @classmethod
+    def switch_version(cls, db, definition, target, *, demote_to, actor):
+        """Make ``target`` the version in use; returns the undo function."""
+        try:
+            return cls.switch_current_version(db, definition, target, demote_to=demote_to, actor=actor)
+        except ValueError:
+            raise cls.version_not_offered(target.version)
+
+    @staticmethod
+    def version_not_offered(version):
+        return ConflictError(
+            code="byo.version_not_offered", params={"version": version},
+            fallback=f"Version {version} is not on offer (any more). Reload and look again.",
+        )
 
     @classmethod
     def delete_guarded(cls, db, definition_id):

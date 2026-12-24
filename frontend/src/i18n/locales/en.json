@@ -1358,7 +1358,12 @@
       "already_pinned": "This server's version is already pinned",
       "not_pinnable": "This server's version cannot be pinned: its command does not name one package from npm or PyPI",
       "package_not_found": "npm or PyPI has no package or version like \"{{package}}\"",
-      "package_index_failed": "npm or PyPI could not be asked: {{reason}}"
+      "package_index_failed": "npm or PyPI could not be asked: {{reason}}",
+      "not_pinned": "This server's version is not pinned. Pin it first",
+      "version_not_offered": "Version {{version}} is not on offer any more. Reload the page and look again",
+      "no_previous_version": "There is no earlier version to go back to",
+      "version_change_failed": "Version {{version}} did not start, so {{kept}} is running again: {{reason}}",
+      "version_change_stuck": "Version {{version}} did not start, and {{kept}} did not start again either: {{reason}}"
     },
     "system": {
       "cleanup_failed": "Cleanup failed for: {{jobs}}. See the server log."
