@@ -378,6 +378,15 @@ class ByoCreateRequest(BaseModel):
     description: Optional[str] = None
 
 
+class ServerVersionInfo(BaseModel):
+    package_type: str
+    package_name: str
+    version: str
+    as_of: Optional[str] = None
+    applied_at: Optional[str] = None
+    applied_by: Optional[str] = None
+
+
 class ByoDefinitionInfo(BaseModel):
     id: str
     name: str
@@ -388,6 +397,10 @@ class ByoDefinitionInfo(BaseModel):
     description: Optional[str] = None
     created_by_id: Optional[str] = None
     created_at: Optional[str] = None
+    # The version it starts with. None: not pinned, every start may run something newer
+    pinned: Optional[ServerVersionInfo] = None
+    # Why it cannot be pinned (no_package, unknown_option, several_packages, not_in_index). None: it can
+    pin_blocked: Optional[str] = None
 
 
 class ByoListResponse(BaseModel):

@@ -267,6 +267,25 @@ class BYODefinitionAdapter(UserMcpDefinitionCRUD):
         return definition
 
     @classmethod
+    def package_ref(cls, definition):
+        """The package this server runs, or the reason (a code) it cannot be pinned."""
+        from src.marketplace.package_spec import find_package
+
+        return find_package(definition.command, definition.get_args())
+
+    @classmethod
+    def pin(cls, db, definition, resolved, actor):
+        """Fix the server to ``resolved`` (package_index.Resolved) from its next start on."""
+        ref = cls.package_ref(definition)
+        try:
+            return cls.add_current_version(
+                db, definition, package_type=ref.type, package_name=ref.name, version=resolved.version,
+                as_of=resolved.as_of, actor=actor,
+            )
+        except ValueError:
+            raise ConflictError(code="byo.already_pinned", fallback="This server's version is already pinned")
+
+    @classmethod
     def delete_guarded(cls, db, definition_id):
         """Delete a definition; already deployed (a matching managed process exists) -> ConflictError (409)."""
         from src.orchestrator.launch_spec import user_source_id

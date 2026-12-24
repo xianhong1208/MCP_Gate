@@ -492,7 +492,7 @@ FastMCP 的 span 會包含 tool 錯誤訊息的全文,可能帶有使用者資�
 | **Services** | 登記或掃描 MCP server、設定 audience 與允許的 scope、宣告 server 專屬 scope、更新 tools 並核准新的或變更的 tool([Tool 釘選與核准](#tool-釘選與核准))、執行健康檢查、複製接入片段與用戶端設定([連接 MCP client](#連接-mcp-client))。 |
 | **Tokens · Issue Token** | MCP Gate 簽發過的所有 token——OAuth 授權與 PAT——含撤銷、到期與最後使用資訊。 |
 | **OAuth Clients** | 動態註冊、中繼資料文件與受信任的 client:核准、撤銷、刪除;scope 註冊表;簽章金鑰輪替。 |
-| **Marketplace** | 從 catalog 部署 MCP server,或自帶 `{command, args, env}`。 |
+| **Marketplace** | 從 catalog 部署 MCP server,或自帶 `{command, args, env}`。用 `npx` 或 `uvx` 執行的 server 會固定在建立時的版本([說明](deploy.md#versions-of-bring-your-own-servers))。 |
 | **工具呼叫** | 誰在你的 server 上呼叫了哪個工具、結果如何、花了多久,以及每個工具的錯誤率與延遲。 |
 | **Audit Logs** | 誰、何時、從哪裡、做了什麼。 |
 
@@ -507,7 +507,7 @@ FastMCP 的 span 會包含 tool 錯誤訊息的全文,可能帶有使用者資�
 | OAuth(公開) | `GET /.well-known/oauth-authorization-server` · `GET /.well-known/openid-configuration` · `GET /.well-known/jwks.json` · `POST /oauth/register` · `GET /oauth/authorize` · `GET/POST /oauth/authorize/requests/{id}[/decision]`(同意頁)· `POST /oauth/token` · `POST /oauth/revoke` · `POST /oauth/introspect` |
 | Resource server | `POST /oauth/revoked`(撤銷清單)· `POST /oauth/usage`(使用回報)· `POST /oauth/policy`(tool policy feed)· `POST /oauth/tool-report`(tool 回報)· `POST /oauth/calls`(tool 呼叫回報);需綁定到該 server 的 confidential client,見[撤銷清單](#撤銷清單)、[Server 上的 tool 核准](#server-上的-tool-核准)與 [Tool 呼叫回報](#tool-呼叫回報) |
 | 管理台 session | `GET /api/session/status` · `POST /api/session/setup` · `POST /api/session/login` · `POST /api/session/logout` · `GET /api/session/me` · `PUT /api/session/me/{profile,password}` · `GET /api/session/oauth/{github,google}/{start,callback}` |
-| 管理 API(需登入) | `/api/services*`(含 `/api/services/{id}/access`、`…/access-rules*`、`…/quotas*`、`…/tools/{tool_id}/scopes`,見 [Tool 存取規則](#tool-存取規則))· `/api/groups*` · `/api/users` · `/api/client-config` · `/api/oauth/{clients,scopes,tokens,consents,keys,activity,overview,snippets}` · `/api/discovery/*` · `/api/marketplace*` · `/api/managed*` · `/api/byo-mcp*` · `/api/stats/*` · `/api/tool-calls` · `/api/audit/*` · `/api/system/*` |
+| 管理 API(需登入) | `/api/services*`(含 `/api/services/{id}/access`、`…/access-rules*`、`…/quotas*`、`…/tools/{tool_id}/scopes`,見 [Tool 存取規則](#tool-存取規則))· `/api/groups*` · `/api/users` · `/api/client-config` · `/api/oauth/{clients,scopes,tokens,consents,keys,activity,overview,snippets}` · `/api/discovery/*` · `/api/marketplace*` · `/api/managed*` · `/api/byo-mcp*`(含 `/api/byo-mcp/{id}/pin`)· `/api/stats/*` · `/api/tool-calls` · `/api/audit/*` · `/api/system/*` |
 | 維運 | `GET /health` · `WS /ws/services`(服務狀態即時推播) |
 
 用腳本呼叫管理 API 時,先 `POST /api/session/login`,之後每個請求都要帶 `mcp_session` cookie、以 `X-Session-Binding` 標頭帶上登入回應裡的 `session_binding` 值,寫入請求還要帶同源的 `Origin` 標頭。

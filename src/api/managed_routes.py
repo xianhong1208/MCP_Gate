@@ -18,6 +18,7 @@ Endpoints:
   POST /api/byo-mcp                       Create a BYO definition ({command, args, env})
   GET  /api/byo-mcp                       List BYO definitions
   DELETE /api/byo-mcp/{id}                Delete a BYO definition (refused while it is deployed)
+  POST /api/byo-mcp/{id}/pin              Fix the version of a definition created without one (from its next start on)
   POST /api/byo-mcp/{id}/deploy           Deploy a BYO definition as a managed process
 
 Runtime failures: when the runtime itself is unreachable (Docker daemon down, supergateway missing) the
@@ -69,6 +70,7 @@ from src.audit import (
 from src.identity import get_current_user
 from src.logging import get_logger
 from src.marketplace.loader import get_catalog_loader
+from src.marketplace import package_index
 from src.marketplace.schema import CatalogEntry
 from src.marketplace.secret_mask import mask_argv
 from src.orchestrator.launch_spec import MCP_RUNTIME_IMAGE, is_user_source, user_source_id
@@ -451,7 +453,11 @@ async def get_managed_logs(
 
 def _byo_info(definition) -> ByoDefinitionInfo:
     """API view of a BYO definition: secrets in args are masked (the stored argv keeps them for launching)."""
-    return ByoDefinitionInfo(**dict(definition.to_dict(), args=mask_argv(definition.get_args())))
+    pin, ref = definition.current_version, BYODefinitionAdapter.package_ref(definition)
+    return ByoDefinitionInfo(**dict(
+        definition.to_dict(), args=mask_argv(definition.get_args()), pinned=pin.to_dict() if pin else None,
+        pin_blocked=ref if isinstance(ref, str) else None,
+    ))
 
 
 @router.post("/api/byo-mcp", response_model=ByoDefinitionInfo, tags=["Managed MCP"])
@@ -464,6 +470,9 @@ async def create_byo_definition(
     """Create a BYO MCP definition (paste the standard {command, args, env}).
 
     command/args are validated by the argv policy (command allowlist + args character allowlist).
+
+    The version is pinned here when the package index can be asked. When it cannot (no internet access, a private
+    package), the server is created all the same and starts as its command says: ``pinned`` is null.
     """
     try:
         definition = BYODefinitionAdapter.create_definition(
@@ -476,6 +485,14 @@ async def create_byo_definition(
             description=request.description,
             created_by_id=str(current_user.id),
         )
+        version = None
+        ref = BYODefinitionAdapter.package_ref(definition)
+        if not isinstance(ref, str):
+            try:
+                resolved = await asyncio.to_thread(package_index.resolve, ref)
+                version = BYODefinitionAdapter.pin(db, definition, resolved, current_user.audit_name).version
+            except package_index.PackageIndexError as e:
+                logger.warning(f"Custom server {definition.name} is not pinned: {e}")
     except AdapterError as e:
         raise _adapter_http_exc(e)
 
@@ -489,7 +506,54 @@ async def create_byo_definition(
         actor_id=str(current_user.id),
         actor_name=current_user.audit_name,
         details={"action": "create_byo_definition", "name": definition.name,
-                 "command": definition.command, "args": mask_argv(definition.get_args())},
+                 "command": definition.command, "args": mask_argv(definition.get_args()), "version": version},
+    )
+    return _byo_info(definition)
+
+
+@router.post("/api/byo-mcp/{definition_id}/pin", response_model=ByoDefinitionInfo, tags=["Managed MCP"])
+async def pin_byo_definition(
+    definition_id: str,
+    http_request: Request,
+    db: Session = Depends(get_db),
+    current_user: AdminUser = Depends(get_current_user),
+):
+    """Pin a definition that has no fixed version: the one its command names, or the newest. A running server is not
+    restarted; the pin applies from its next start on."""
+    try:
+        definition = BYODefinitionAdapter.get_existing(db, definition_id)
+        ref = BYODefinitionAdapter.package_ref(definition)
+        if isinstance(ref, str):
+            raise HTTPException(status_code=400, detail={
+                "error": "byo.not_pinnable", "params": {"reason": ref},
+                "fallback": f"The version of this server cannot be pinned ({ref})",
+            })
+        try:
+            resolved = await asyncio.to_thread(package_index.resolve, ref)
+        except package_index.PackageNotFoundError as e:
+            raise HTTPException(status_code=404, detail={
+                "error": "byo.package_not_found", "params": {"package": ref.name}, "fallback": str(e),
+            })
+        except package_index.PackageIndexError as e:
+            raise HTTPException(status_code=502, detail={
+                "error": "byo.package_index_failed", "params": {"reason": str(e)},
+                "fallback": f"The package index could not be asked: {e}",
+            })
+        pin = BYODefinitionAdapter.pin(db, definition, resolved, current_user.audit_name)
+    except AdapterError as e:
+        raise _adapter_http_exc(e)
+
+    AuditService.log_from_request(
+        db=db, request=http_request,
+        action=AuditAction.UPDATE_SERVICE,
+        resource_type=ResourceType.SERVICE,
+        status=AuditStatus.SUCCESS,
+        resource_id=str(definition.id),
+        actor_type=ActorType.ADMIN,
+        actor_id=str(current_user.id),
+        actor_name=current_user.audit_name,
+        details={"action": "pin_byo_version", "name": definition.name, "package": pin.package_name,
+                 "version": pin.version, "as_of": pin.as_of},
     )
     return _byo_info(definition)
 

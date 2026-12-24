@@ -13,7 +13,7 @@ a **list** (no shell, no subprocess sink).
 """
 import os
 from dataclasses import dataclass, field
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from db.models import ManagedMcpProcess
 
@@ -38,6 +38,7 @@ class LaunchSpec:
     run_flags: List[str] = field(default_factory=list)     # docker run flag tokens
     entrypoint_args: List[str] = field(default_factory=list)  # http: image entrypoint args
     stdio_command: List[str] = field(default_factory=list)    # stdio-BYO: inner MCP command tokens
+    env: Dict[str, str] = field(default_factory=dict)      # set by the pinned version; wins over the server's own
 
 
 def is_user_source(catalog_id: Optional[str]) -> bool:
@@ -71,7 +72,13 @@ def resolve_launch_spec(db, process: ManagedMcpProcess) -> LaunchSpec:
         definition = BYODefinitionAdapter.get_by_id(db, _definition_uuid(catalog_id))
         if not definition:
             raise LookupError(f"BYO definition '{catalog_id}' not found")
-        inner = [definition.command] + definition.get_args()
+        args, env = definition.get_args(), {}
+        pin = definition.current_version
+        if pin is not None:
+            from src.marketplace.package_spec import pinned_launch
+
+            args, env = pinned_launch(definition.command, args, pin.version, pin.as_of)
+        inner = [definition.command] + args
         return LaunchSpec(
             source_kind="user",
             source_id=str(definition.id),
@@ -81,6 +88,7 @@ def resolve_launch_spec(db, process: ManagedMcpProcess) -> LaunchSpec:
             container_port=definition.container_port or 8000,
             run_flags=(process.image_args or "--rm").split(),
             stdio_command=inner,
+            env=env,
         )
 
     # ---- File catalog: use the existing http / stdio image ----
