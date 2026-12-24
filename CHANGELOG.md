@@ -4,6 +4,9 @@ All notable changes to MCP Gate (formerly MCP Center) are documented here. The f
 
 ## [Unreleased]
 
+### Fixed
+- **Every address of a host name is tried** (#100). When a name had several addresses, MCP Gate connected to one of them and gave up if it did not answer. A working server could be shown as offline (port scan, health check, tool sync, *Inspect as*), and a client's metadata document or `jwks_uri` could not be fetched on a machine or container without IPv6. Now the next address is tried when a connection cannot be made, within the same time limit. As before, every address is checked first and one forbidden address refuses the name.
+
 ## [1.7.0] — 2026-12-24
 
 ### Upgrade

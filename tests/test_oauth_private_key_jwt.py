@@ -5,6 +5,7 @@ import json
 import time
 import uuid
 
+import httpx
 import jwt
 import pytest
 from cryptography.hazmat.primitives import serialization
@@ -145,7 +146,7 @@ def test_assertion_via_jwks_uri_with_cache_and_rotation(owner_client, service, m
         def json(self):
             return self._doc
 
-    def fake_get(url, address):
+    def fake_get(url, address, timeout):
         served["fetches"] += 1
         return FakeResponse(served["doc"])
 
@@ -297,7 +298,7 @@ def test_unknown_kid_refetch_is_throttled(monkeypatch):
             return {"keys": [jwk]}
 
     monkeypatch.setattr(client_assertion, "_resolve_host", lambda host: ["93.184.216.34"])
-    monkeypatch.setattr(client_assertion, "_get_pinned", lambda url, address: fetches.append(url) or FakeResponse())
+    monkeypatch.setattr(client_assertion, "_get_pinned", lambda url, address, timeout: fetches.append(url) or FakeResponse())
     monkeypatch.setattr(client_assertion, "time", type("T", (), {"monotonic": staticmethod(lambda: clock["now"]),
                                                                   "time": staticmethod(time.time)}))
     client = _JwksClient()
@@ -316,7 +317,6 @@ def test_unknown_kid_refetch_is_throttled(monkeypatch):
 def test_jwks_fetch_connects_to_the_validated_address(monkeypatch):
     """The fetch dials the address that passed the check, never re-resolving the name; Host and SNI keep the
     hostname so virtual hosting and certificate verification are unaffected."""
-    import httpx
     _, jwk, _ = rsa_keypair("k1")
     seen = []
 
@@ -402,7 +402,6 @@ def _tls_server(tmp_path, cert_hostname, body):
 def test_pinned_fetch_over_real_tls_verifies_the_hostname(tmp_path, monkeypatch, cert_hostname, ok):
     """Against a real TLS server: connecting to the pinned IP still sends the hostname as SNI and Host, and the
     certificate is verified against the hostname (a certificate for another name is refused)."""
-    import httpx
     httpd, client_ctx, received = _tls_server(tmp_path, cert_hostname, {"keys": []})
     real_client = httpx.Client
     # the only test-side change: trust the self-signed certificate instead of the system store
@@ -410,11 +409,11 @@ def test_pinned_fetch_over_real_tls_verifies_the_hostname(tmp_path, monkeypatch,
     url = f"https://keys.example:{httpd.server_address[1]}/jwks.json"
     try:
         if ok:
-            r = client_assertion._get_pinned(url, "127.0.0.1")
+            r = client_assertion._get_pinned(url, "127.0.0.1", httpx.Timeout(5))
             assert r.status_code == 200 and r.json() == {"keys": []}
             assert received == {"sni": "keys.example", "host": f"keys.example:{httpd.server_address[1]}"}
         else:
             with pytest.raises(httpx.ConnectError, match="(?i)certificate|hostname"):
-                client_assertion._get_pinned(url, "127.0.0.1")
+                client_assertion._get_pinned(url, "127.0.0.1", httpx.Timeout(5))
     finally:
         httpd.shutdown()

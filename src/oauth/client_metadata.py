@@ -49,6 +49,7 @@ from src.audit import AuditAction, AuditStatus, record_oauth_event
 from src.config import Config
 from src.oauth import client_assertion
 from src.oauth.errors import OAuthError
+from src.utils.addresses import first_connected
 from src.utils.field_limits import clip, column_limit
 from src.version import __version__
 
@@ -148,9 +149,10 @@ def validate_client_id_url(url: str) -> str:
 # fetching (SSRF-hardened)
 # ---------------------------------------------------------------------------
 def _resolve_host(host: str) -> list[str]:
-    """Every address ``host`` resolves to (a literal IP resolves to itself). Separate so tests can stub it."""
+    """Every address ``host`` resolves to, in the resolver's order (a literal IP resolves to itself). Separate so
+    tests can stub it."""
     try:
-        return sorted({info[4][0] for info in socket.getaddrinfo(host, None)})
+        return list(dict.fromkeys(info[4][0] for info in socket.getaddrinfo(host, None)))
     except (socket.gaierror, UnicodeError):
         return []
 
@@ -165,8 +167,8 @@ def _issuer_on_loopback() -> bool:
         return False
 
 
-def _pinned_address(url: str) -> str:
-    """Resolve the URL's host and return the address to connect to. Every address must be public (RFC 6890
+def _pinned_addresses(url: str) -> list[str]:
+    """Resolve the URL's host and return the addresses the fetch may connect to. Every address must be public (RFC 6890
     special-use ranges, loopback, private, link-local -- cloud metadata at 169.254.169.254 -- carrier-grade NAT,
     multicast and reserved ones are refused, §10.7). Hosts on ``private_network_hosts`` may resolve to private
     addresses; to loopback only while MCP Gate itself runs on loopback (a development setup)."""
@@ -185,7 +187,7 @@ def _pinned_address(url: str) -> str:
             raise MetadataError(f"host {host} resolves to a non-public address")
         if ip.is_loopback and not _issuer_on_loopback():
             raise MetadataError(f"host {host} resolves to this machine")
-    return addresses[0].split("%")[0]
+    return [addr.split("%")[0] for addr in addresses]
 
 
 class _TooLarge(Exception):
@@ -199,22 +201,22 @@ class _Response:
     body: bytes
 
 
-def _make_client(timeout: float) -> httpx.Client:
+def _make_client(timeout: httpx.Timeout) -> httpx.Client:
     """No redirects, no proxy from the environment (a proxy would resolve the name itself), no cookie jar."""
     return httpx.Client(verify=True, trust_env=False, follow_redirects=False, timeout=timeout)
 
 
-def _http_get(url: str, address: str, *, timeout: float, max_bytes: int) -> _Response:
+def _http_get(url: str, address: str, *, timeout: httpx.Timeout, max_bytes: int) -> _Response:
     """GET ``url`` over a connection to ``address`` (already validated) instead of whatever the name resolves to
     now. The Host header is the original authority; TLS sends the original host name as SNI and verifies the
     certificate against it. The body is streamed and abandoned past ``max_bytes`` (decoded, so a compressed bomb
-    is cut too), and the whole exchange must finish within ``timeout``."""
+    is cut too), and the whole exchange must finish within ``timeout.read``."""
     parts = urlsplit(url)
     ip_host = f"[{address}]" if ":" in address else address
     netloc = f"{ip_host}:{parts.port}" if parts.port else ip_host
     pinned_url = parts._replace(netloc=netloc).geturl()
     headers = {"Host": parts.netloc, "Accept": "application/json", "User-Agent": f"MCP-Gate/{__version__}"}
-    deadline = time.monotonic() + timeout
+    deadline = time.monotonic() + timeout.read
     with _make_client(timeout) as http:
         with http.stream("GET", pinned_url, headers=headers, extensions={"sni_hostname": parts.hostname}) as r:
             if r.status_code != 200:
@@ -261,9 +263,11 @@ def cache_seconds(headers) -> int:
 def fetch_document(url: str) -> tuple[dict, int]:
     """Fetch and parse the document at ``url``: (JSON object, seconds it stays fresh). Raises MetadataError."""
     cfg = _cfg()
-    address = _pinned_address(url)
+    addresses = _pinned_addresses(url)
     try:
-        response = _http_get(url, address, timeout=cfg.fetch_timeout_seconds, max_bytes=cfg.max_document_bytes)
+        response = first_connected(
+            addresses, lambda address, timeout: _http_get(url, address, timeout=timeout, max_bytes=cfg.max_document_bytes),
+            timeout=cfg.fetch_timeout_seconds)
     except _TooLarge:
         raise MetadataError(f"document is larger than {cfg.max_document_bytes} bytes")
     except (httpx.HTTPError, OSError) as e:

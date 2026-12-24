@@ -1,7 +1,7 @@
 """Validation of the operator-supplied parts of an MCP server URL: protocol, host and path.
 
 The scanner pins every outbound request to an IP address it has already checked (see
-`src.discovery.scanner._resolve_validated_ip`). That only holds if the rest of the URL cannot move the
+`src.discovery.scanner._resolve_validated_ips`). That only holds if the rest of the URL cannot move the
 authority somewhere else. With plain string concatenation it could: a path of ``@169.254.169.254/x``
 turns the pinned IP into userinfo, and a protocol of ``http://169.254.169.254/#`` does the same from the
 other end. So every component is checked against a strict allow-list here, the URL is assembled only from

@@ -22,6 +22,8 @@ import httpx
 import jwt
 from loguru import logger
 
+from src.utils.addresses import first_connected
+
 from .errors import OAuthError
 
 CLIENT_ASSERTION_TYPE = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
@@ -59,9 +61,10 @@ LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 
 def _resolve_host(host: str) -> list[str]:
-    """Every address ``host`` resolves to (a literal IP resolves to itself). Separate so tests can stub it."""
+    """Every address ``host`` resolves to, in the resolver's order (a literal IP resolves to itself). Separate so
+    tests can stub it."""
     try:
-        return sorted({info[4][0] for info in socket.getaddrinfo(host, None)})
+        return list(dict.fromkeys(info[4][0] for info in socket.getaddrinfo(host, None)))
     except socket.gaierror:
         return []
 
@@ -75,8 +78,8 @@ def _is_public(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
                                  or ip.is_multicast or ip.is_unspecified)
 
 
-def _pinned_address(jwks_uri: str, *, allow_loopback: bool) -> str:
-    """Validate ``jwks_uri`` (see validate_jwks_uri) and return the one address the fetch must connect to."""
+def _pinned_addresses(jwks_uri: str, *, allow_loopback: bool) -> list[str]:
+    """Validate ``jwks_uri`` (see validate_jwks_uri) and return the addresses the fetch may connect to."""
     parts = urlsplit(jwks_uri)
     host = (parts.hostname or "").rstrip(".").lower()
     if parts.username or parts.password or not host:
@@ -98,20 +101,20 @@ def _pinned_address(jwks_uri: str, *, allow_loopback: bool) -> str:
             raise OAuthError("invalid_client_metadata", f"jwks_uri host {host} does not resolve to this machine")
         if not loopback and not _is_public(ip):
             raise OAuthError("invalid_client_metadata", f"jwks_uri host {host} resolves to a non-public address")
-    return addresses[0].split("%")[0]
+    return [addr.split("%")[0] for addr in addresses]
 
 
 def validate_jwks_uri(jwks_uri: str, *, allow_loopback: bool) -> str:
     """A ``jwks_uri`` MCP Gate will fetch server-side. https to a public address only; plain http is accepted
     solely for loopback hosts and only when the deployment itself runs over http (development). The host is
-    resolved here and again right before each fetch, and the fetch connects to the address that passed that
+    resolved here and again right before each fetch, and the fetch connects to an address that passed that
     second check (see _get_pinned), so a DNS record cannot be pointed at an internal address later (SSRF via
     rebinding)."""
-    _pinned_address(jwks_uri, allow_loopback=allow_loopback)
+    _pinned_addresses(jwks_uri, allow_loopback=allow_loopback)
     return jwks_uri
 
 
-def _get_pinned(jwks_uri: str, address: str) -> httpx.Response:
+def _get_pinned(jwks_uri: str, address: str, timeout: httpx.Timeout) -> httpx.Response:
     """GET ``jwks_uri`` over a connection to ``address`` instead of whatever the name resolves to now.
 
     Only the connection target changes: the Host header is the original authority, and TLS sends the original
@@ -122,7 +125,7 @@ def _get_pinned(jwks_uri: str, address: str) -> httpx.Response:
     ip_host = f"[{address}]" if ":" in address else address
     netloc = f"{ip_host}:{parts.port}" if parts.port else ip_host
     pinned_url = parts._replace(netloc=netloc).geturl()
-    with httpx.Client(verify=True, trust_env=False, follow_redirects=False, timeout=JWKS_FETCH_TIMEOUT) as c:
+    with httpx.Client(verify=True, trust_env=False, follow_redirects=False, timeout=timeout) as c:
         return c.get(pinned_url, headers={"Host": parts.netloc},
                      extensions={"sni_hostname": parts.hostname})
 
@@ -140,12 +143,13 @@ def fetch_jwks(jwks_uri: str, *, force: bool = False, allow_loopback: bool = Fal
     if hit and not force and now - hit[0] < JWKS_CACHE_TTL:
         return hit[1]
     try:  # re-check: the DNS answer may have changed since registration
-        address = _pinned_address(jwks_uri, allow_loopback=allow_loopback)
+        addresses = _pinned_addresses(jwks_uri, allow_loopback=allow_loopback)
     except OAuthError as e:
         logger.warning("jwks_uri {uri} refused at fetch time: {err}", uri=jwks_uri, err=e.description)
         raise OAuthError("invalid_client", "client keys could not be fetched", 401)
     try:
-        response = _get_pinned(jwks_uri, address)
+        response = first_connected(addresses, lambda address, timeout: _get_pinned(jwks_uri, address, timeout),
+                                   timeout=JWKS_FETCH_TIMEOUT)
         response.raise_for_status()
         doc = validate_jwks_document(response.json())
     except OAuthError:
