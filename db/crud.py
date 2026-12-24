@@ -15,9 +15,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from db.models import (
+    SERVER_VERSION_CURRENT,
     TOOL_BASELINE_ACTOR, TOOL_SOURCE_SCAN, TOOL_STATE_APPROVED, TOOL_STATE_PENDING, AdminSession, AdminUser, Alert,
     AlertChannel, AlertDelivery, AlertRule, AuditLog,
-    ManagedMcpProcess, MCPTool, MCPToolVersion, OAuthAuthorizationCode, OAuthAuthorizationRequest, OAuthClient,
+    ManagedMcpProcess, McpServerVersion, MCPTool, MCPToolVersion, OAuthAuthorizationCode, OAuthAuthorizationRequest, OAuthClient,
     OAuthConsent, OAuthScope, OAuthSigningKey, OAuthToken, Service, ServiceScope, TokenUsage, ToolAccessRule, ToolQuota,
     ToolCall, ToolScope, UserGroup, UserGroupMember, UserMcpDefinition, local_now, utc_now,
 )
@@ -1829,6 +1830,23 @@ class UserMcpDefinitionCRUD:
     @staticmethod
     def list_all(db: Session) -> list:
         return db.query(UserMcpDefinition).order_by(UserMcpDefinition.created_at.desc()).all()
+
+    @staticmethod
+    def add_current_version(db: Session, definition: UserMcpDefinition, *, package_type: str, package_name: str,
+                            version: str, as_of: str, actor: str) -> McpServerVersion:
+        """Record the first version in use. ValueError when the server already has one (also when two requests race)."""
+        now = local_now()
+        row = McpServerVersion(definition_id=definition.id, package_type=package_type, package_name=package_name,
+                               version=version, as_of=as_of, state=SERVER_VERSION_CURRENT, found_at=now, applied_at=now,
+                               applied_by=actor)
+        db.add(row)
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            raise ValueError("this server already has a pinned version")
+        db.refresh(definition)
+        return row
 
     @staticmethod
     def delete(db: Session, definition_id: str) -> bool:

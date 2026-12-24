@@ -366,7 +366,7 @@ class Orchestrator:
         # (image/command/env/flags) travels as typed arguments; there is no OS-command sink anywhere.
         request = LaunchRequest(
             name=container_name, transport=transport, image_ref=image_ref, run_flags=list(image_args_tokens),
-            entrypoint_args=entrypoint_args, stdio_command=stdio_command, env=dict(env_vars),
+            entrypoint_args=entrypoint_args, stdio_command=stdio_command, env={**env_vars, **spec.env},
             host_port=port, container_port=container_port,
             # the stdio bridge (supergateway) can die on an upstream bug; let the runtime bring it back
             restart_on_failure=(transport == "stdio"),

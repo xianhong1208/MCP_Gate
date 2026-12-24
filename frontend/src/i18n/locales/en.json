@@ -1354,7 +1354,11 @@
       "name_exists": "A custom MCP named \"{{name}}\" already exists",
       "definition_not_found": "Custom MCP definition not found",
       "definition_in_use": "This definition still has a deployed instance. Uninstall it before deleting",
-      "unknown_env_vars": "Environment variables not declared in the definition: {{extras}}"
+      "unknown_env_vars": "Environment variables not declared in the definition: {{extras}}",
+      "already_pinned": "This server's version is already pinned",
+      "not_pinnable": "This server's version cannot be pinned: its command does not name one package from npm or PyPI",
+      "package_not_found": "npm or PyPI has no package or version like \"{{package}}\"",
+      "package_index_failed": "npm or PyPI could not be asked: {{reason}}"
     },
     "system": {
       "cleanup_failed": "Cleanup failed for: {{jobs}}. See the server log."

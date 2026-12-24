@@ -4,6 +4,13 @@ All notable changes to MCP Gate (formerly MCP Center) are documented here. The f
 
 ## [Unreleased]
 
+### Upgrade
+- The migration runs on start and adds one table, `mcp_server_versions`. It changes no existing table.
+- Bring-your-own servers you already have start as before and are not pinned. Pin one with `POST /api/byo-mcp/{id}/pin`: this takes the version that is current when you call it. Restart the server to run it.
+
+### Added
+- **A bring-your-own server keeps the version it was created with** (#47). For an `npx` or `uvx` command, MCP Gate asks npm or PyPI for the current version when the server is created and starts that version every time. It also stores the date and passes it to the package manager (`NPM_CONFIG_BEFORE`, `UV_EXCLUDE_NEWER`), so the server's own dependencies do not move either. The stored command does not change. If npm or PyPI cannot be asked, or does not know the package, the server is created without a pin. A command that does not name one package from npm or PyPI (`node`, `python`, a git address) cannot be pinned; `pin_blocked` in `GET /api/byo-mcp` gives the reason.
+
 ## [1.7.2] — 2026-12-24
 
 ### Upgrade

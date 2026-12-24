@@ -35,6 +35,16 @@ OWNER_EMAIL = "owner@example.com"
 OWNER_PASSWORD = "owner-password-123"
 
 
+@pytest.fixture(autouse=True)
+def _no_package_index(monkeypatch):
+    """No test asks npm or PyPI: creating a custom server finds the index unreachable, unless the test says otherwise."""
+    from src.marketplace import package_index
+
+    def offline(ref):
+        raise package_index.PackageIndexError("offline in tests")
+    monkeypatch.setattr(package_index, "resolve", offline)
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _base_config():
     from src.config import Config

@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import (
     Boolean, Column, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint, Uuid, false as sa_false,
-    true as sa_true,
+    text as sa_text, true as sa_true,
 )
 from sqlalchemy.orm import relationship
 
@@ -1082,6 +1082,42 @@ class ManagedMcpProcess(Base):
         }
 
 
+SERVER_VERSION_CURRENT = "current"      # what the server starts with
+
+
+class McpServerVersion(Base):
+    """One version of the package a custom server runs (#47). The row in state ``current`` is the pin: the server starts
+    with exactly this version, and with dependencies no newer than ``as_of``. A server without one is not pinned."""
+    __tablename__ = "mcp_server_versions"
+    __table_args__ = (
+        Index("uq_mcp_server_versions_current", "definition_id", unique=True,
+              sqlite_where=sa_text("state = 'current'"), postgresql_where=sa_text("state = 'current'")),
+    )
+
+    id = Column(Uuid, primary_key=True, default=uuid.uuid4)
+    definition_id = Column(Uuid, ForeignKey("user_mcp_definitions.id", ondelete="CASCADE"), nullable=False, index=True)
+    package_type = Column(String(8), nullable=False)       # npm | pypi | oci
+    package_name = Column(String(255), nullable=False)
+    version = Column(String(64), nullable=False)
+    # npm / pypi. Text on purpose: it is handed to npm and uv as it is, and must not move with the host's timezone
+    as_of = Column(String(20), nullable=True)
+    digest = Column(String(80), nullable=True)             # oci: the image content, "sha256:..."
+    state = Column(String(16), nullable=False)
+    found_at = Column(DateTime, default=local_now, nullable=False)
+    applied_at = Column(DateTime, nullable=True)
+    applied_by = Column(String(256), nullable=True)
+
+    def to_dict(self) -> dict:
+        return {
+            "package_type": self.package_type,
+            "package_name": self.package_name,
+            "version": self.version,
+            "as_of": self.as_of,
+            "applied_at": format_datetime(self.applied_at),
+            "applied_by": self.applied_by,
+        }
+
+
 class UserMcpDefinition(Base):
     """User-supplied (BYO) stdio MCP launch definition ({command, args, env schema})."""
     __tablename__ = "user_mcp_definitions"
@@ -1095,6 +1131,12 @@ class UserMcpDefinition(Base):
     description = Column(Text, nullable=True)
     created_by_id = Column(Uuid, ForeignKey("admin_users.id", ondelete="SET NULL"), nullable=True, index=True)
     created_at = Column(DateTime, default=local_now)
+
+    versions = relationship("McpServerVersion", cascade="all, delete-orphan", passive_deletes=True)
+
+    @property
+    def current_version(self) -> "McpServerVersion | None":
+        return next((v for v in self.versions if v.state == SERVER_VERSION_CURRENT), None)
 
     def get_args(self) -> list:
         return _json_list(self.args_json)

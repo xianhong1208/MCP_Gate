@@ -160,6 +160,12 @@ These features run MCP servers in Docker on the same host and need:
 
 Managed servers bind to `127.0.0.1:<port>` on the host, so register them with host `127.0.0.1` and they stay reachable only from MCP Gate's machine.
 
+### Versions of bring-your-own servers
+
+A server started with `npx` or `uvx` keeps the version that was current when you created it. MCP Gate needs to reach `registry.npmjs.org` or `pypi.org` for that; if it cannot, the server is created without a pin and gets whatever version is current at each start. To pin it later, call `POST /api/byo-mcp/{id}/pin` and restart the server.
+
+The pin is the version plus a date. npm (`NPM_CONFIG_BEFORE`) and uv (`UV_EXCLUDE_NEWER`) ignore everything published after that date, dependencies included. A private registry has to report publication dates for this to work. MCP Gate itself always asks the public npm and PyPI.
+
 ### Without Docker
 
 Set `MCP_RUNTIME=process` to run bring-your-own servers as local subprocesses instead of containers. MCP Gate then needs only `supergateway` on its `PATH` (`npm install -g supergateway`, or point `MCP_SUPERGATEWAY_BIN` at it) plus whatever the servers themselves need (`npx`, `uvx`, …). Each server gets a pid file and a log file under `MCP_PROCESS_LOG_DIR` (default `data/managed`), so a restarted MCP Gate finds, reads and stops servers it did not start itself. Catalog entries are Docker images and stay unavailable in this mode. `MCP_RUNTIME=auto` picks Docker when the daemon answers and falls back to the process runtime otherwise; `GET /api/managed/runtime` shows which one is active and whether it can start anything.
