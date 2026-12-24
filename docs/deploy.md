@@ -160,6 +160,15 @@ These features run MCP servers in Docker on the same host and need:
 
 Managed servers bind to `127.0.0.1:<port>` on the host, so register them with host `127.0.0.1` and they stay reachable only from MCP Gate's machine.
 
+### Servers from the MCP registry
+
+The **MCP Registry** tab of the Marketplace searches the [official MCP registry](https://registry.modelcontextprotocol.io) by server name and deploys a result as a bring-your-own server, at the version the registry lists.
+
+- **Nobody checks the entries.** Anyone can publish to the registry. MCP Gate leaves out what the registry marked as deleted and labels what is deprecated; it does not judge the rest. Read the source before you deploy.
+- It shows npm and PyPI packages that talk over stdio. Other results are counted, not listed: servers with only a remote address, Docker images, packages from other indexes, and launch options MCP Gate does not know.
+- The search text goes to `registry.modelcontextprotocol.io` when you press Search, and the answer is kept in memory for five minutes. Without internet access the rest of the Marketplace works as before.
+- A path you enter as an argument is a path inside the server's container, not on the host.
+
 ### Versions of bring-your-own servers
 
 A server started with `npx` or `uvx` keeps the version that was current when you created it. MCP Gate needs to reach `registry.npmjs.org` or `pypi.org` for that; if it cannot, the server is created without a pin and gets whatever version is current at each start. To pin it later, choose **Pin version** on its Marketplace card (`POST /api/byo-mcp/{id}/pin`) and restart the server. A command that does not name one package from npm or PyPI cannot be pinned; the card says why.
@@ -180,7 +189,7 @@ An update to a dependency alone is not reported: dependencies move with the date
 
 Every container that MCP Gate starts, from the catalog or bring-your-own, may use at most 2 GB of memory (swap included), 1 CPU and 512 processes and threads. It has no Linux capabilities and cannot gain privileges.
 
-Give a server more, or less, with the gauge button on its Marketplace card (`PUT /api/managed/{id}/limits` with `{"memory_mb": 4096, "cpus": 2, "pids": 1000}`); a running server restarts. Limits can be raised but not switched off. They belong to the deployed server: after an uninstall and a new deploy it has the defaults again. A server that reaches its memory limit is stopped by the kernel, and the first line of its log says so.
+Give a server more, or less, with the gauge button on its Marketplace card (`PUT /api/managed/{id}/limits` with `{"memory_mb": 4096, "cpus": 2, "pids": 1000}`); a running server restarts. Limits can be raised but not switched off. They belong to the deployed server: after an uninstall and a new deploy it has the defaults again. A server that reaches its memory limit is stopped by the kernel, and the first line of its log says so. Leave at least 512 MB for a server started with `npx`: npm, the bridge and a small server used about 220 MB together in our test.
 
 A catalog entry can set its own values in `docker.args` (`--memory`, `--cpus`, `--pids-limit`). An image that needs a capability, for example one that changes the owner of files when it starts as root, does not run.
 

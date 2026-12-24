@@ -630,6 +630,14 @@ export const marketplaceApi = {
   },
 }
 
+export const registryApi = {
+  /** Search the official MCP registry by name -> { servers, not_runnable, next_cursor } */
+  async search(text, cursor = null) {
+    const params = new URLSearchParams({ search: text, ...(cursor ? { cursor } : {}) })
+    return request(`/api/registry/servers?${params}`)
+  },
+}
+
 // BYO (bring-your-own command) MCP: paste standard {command, args, env} -> run in a container -> expose 127.0.0.1:port
 export const byoApi = {
   async list() {

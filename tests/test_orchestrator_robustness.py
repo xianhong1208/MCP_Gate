@@ -366,6 +366,12 @@ def test_direct_server_that_ends_the_stream_empty_is_asked_again():
         srv.close()
 
 
+def test_compose_last_error_keeps_how_the_instance_ended():
+    logs = "[container status: exited; out of memory]\n" + "npm notice\n" * 1000 + "THE END"
+    text = _compose_last_error("boom", logs)
+    assert "out of memory" in text and text.endswith("THE END") and len(text) <= 4000
+
+
 def test_compose_last_error_keeps_the_newest_output():
     text = _compose_last_error("boom", "x" * 10000 + "THE END")
     assert len(text) <= manager_mod._LAST_ERROR_MAX_CHARS

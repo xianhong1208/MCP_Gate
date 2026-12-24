@@ -10,6 +10,7 @@ All notable changes to MCP Gate (formerly MCP Center) are documented here. The f
 - **Containers that MCP Gate starts are limited from their next start on**: 2 GB of memory, 1 CPU, 512 processes, no Linux capabilities. Raise the limits of a server that needs more with the gauge button on its Marketplace card. Containers that are running when you upgrade keep running without limits until they restart.
 
 ### Added
+- **Search the official MCP registry from the Marketplace** (#46) and deploy a result with a form for its environment variables and arguments. Only servers MCP Gate can run are listed, for now npm and PyPI packages; the number of others is shown. The page says that the registry hardly checks its entries. Searches are sent to `registry.modelcontextprotocol.io` only when you press Search. See [Servers from the MCP registry](docs/deploy.md#servers-from-the-mcp-registry).
 - **Containers have limits** (#49). Every container MCP Gate starts gets a memory, CPU and process limit, no Linux capabilities and no way to gain privileges. The limits can be changed per server but not switched off. The log of a server that ran out of memory says so. Without Docker (`MCP_RUNTIME=process`) nothing is limited or isolated, and the Marketplace page now warns about it, see [Limits](docs/deploy.md#limits).
 - **A bring-your-own server keeps the version it was created with** (#47). For an `npx` or `uvx` command, MCP Gate asks npm or PyPI for the current version when the server is created and starts that version every time. It also stores the date and passes it to the package manager (`NPM_CONFIG_BEFORE`, `UV_EXCLUDE_NEWER`), so the server's own dependencies do not move either. The stored command does not change. If npm or PyPI cannot be asked, or does not know the package, the server is created without a pin. A command that does not name one package from npm or PyPI (`node`, `python`, a git address) cannot be pinned; `pin_blocked` in `GET /api/byo-mcp` gives the reason.
 - **The Marketplace card of a bring-your-own server shows its version** (#47): what it is pinned to and when that was published, a newer version with a link to its package page, and buttons to pin, check, upgrade and go back one version. When a version cannot be pinned the card says why, and when a new version does not start the reason stays on the card.
@@ -20,6 +21,7 @@ All notable changes to MCP Gate (formerly MCP Center) are documented here. The f
 
 ### Fixed
 - On a narrow screen a notification no longer runs off the left edge (#47).
+- When a server failed to start and its log was long, the error left out the line that says how it ended, for example that it ran out of memory.
 
 ## [1.7.2] — 2026-12-24
 

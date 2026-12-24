@@ -6,6 +6,7 @@ Endpoints:
   POST /api/marketplace/{catalog_id}/install  Load the catalog entry's docker image from catalog/images/
   POST /api/managed                       Install from the catalog + (optionally) start immediately
   GET  /api/managed                       List installed Managed MCPs
+  GET  /api/registry/servers              Search the official MCP registry (asks it over the internet)
   GET  /api/managed/runtime               Which runtime is live (docker / process) and whether it is usable
   GET  /api/managed/progress              Current stage of in-flight long operations (for frontend polling)
   GET  /api/managed/{id}                  Details of a single Managed MCP
@@ -41,7 +42,7 @@ import re
 from dataclasses import asdict
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 
 from db import get_db
@@ -63,6 +64,7 @@ from src.api.schemas import (
     MarketplaceImageInstallResponse,
     ManagedProcessInfo,
     ManagedUpdateEnvRequest,
+    RegistrySearchResponse,
     ServerLimits,
     MarketplaceCatalogInfo,
     MarketplaceDockerInfo,
@@ -81,7 +83,7 @@ from src.discovery.scanner import get_scanner
 from src.identity import get_current_user
 from src.logging import get_logger
 from src.marketplace.loader import get_catalog_loader
-from src.marketplace import package_index, versions
+from src.marketplace import package_index, registry, versions
 from src.marketplace.schema import CatalogEntry
 from src.marketplace.secret_mask import mask_argv
 from src.orchestrator.launch_spec import MCP_RUNTIME_IMAGE, is_user_source, user_source_id
@@ -308,6 +310,24 @@ async def list_marketplace(
     # Session, hence a single thread running them sequentially) to avoid blocking the event loop.
     items = await asyncio.to_thread(lambda: [_catalog_to_info(db, e) for e in entries.values()])
     return MarketplaceListResponse(catalog=items, total_count=len(items))
+
+
+@router.get("/api/registry/servers", response_model=RegistrySearchResponse, tags=["Managed MCP"])
+async def search_registry(
+    search: str = Query(min_length=1, max_length=100),
+    cursor: Optional[str] = Query(None, max_length=500),
+    _: AdminUser = Depends(get_current_user),
+):
+    """Search the official MCP registry by server name. Sends the search text to registry.modelcontextprotocol.io. To run
+    a result, create a definition with its command and arguments (POST /api/byo-mcp) and deploy it."""
+    try:
+        result = await asyncio.to_thread(registry.search, search.strip(), cursor)
+    except registry.RegistryError as e:
+        raise HTTPException(status_code=502, detail={
+            "error": "managed.registry_failed", "params": {"reason": str(e)},
+            "fallback": f"The MCP registry could not be asked: {e}",
+        })
+    return RegistrySearchResponse(**asdict(result))
 
 
 @router.get(

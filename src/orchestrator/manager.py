@@ -762,14 +762,19 @@ def _jsonrpc_answer(body: bytes) -> Optional[dict]:
 
 
 def _compose_last_error(reason: str, logs: str) -> str:
-    """reason + the instance's last log lines, capped at _LAST_ERROR_MAX_CHARS (the newest output wins)."""
+    """reason + the instance's last log lines, capped at _LAST_ERROR_MAX_CHARS. The newest output wins, after the first
+    line: there the runtime says how the instance ended (exit, out of memory)."""
     header = f"{reason}\n--- last {_FAILURE_LOG_LINES} log lines ---\n"
     budget = _LAST_ERROR_MAX_CHARS - len(header)
     logs = (logs or "").strip()
     if budget <= 3:
         return header[:_LAST_ERROR_MAX_CHARS]
     if len(logs) > budget:
-        logs = "..." + logs[-(budget - 3):]
+        status, newline, output = logs.partition("\n")
+        if not newline or len(status) > budget // 2:
+            status, output = "", logs
+        keep = budget - len(status) - len(newline) - 3
+        logs = f"{status}{newline if status else ''}...{output[-keep:]}"
     return header + logs
 
 

@@ -27,9 +27,10 @@ import { useToast } from '../contexts/ToastContext'
 import { useConfirm } from '../contexts/ConfirmContext'
 import {
   PageHeader, Button, IconButton, Badge, StatusPill, Card, EmptyState, Alert, LoadingBlock, Spinner,
-  Field, Input, Textarea, SearchInput, Dialog, DialogBody, DialogFooter, DescriptionList,
+  Field, Input, Textarea, SearchInput, Dialog, DialogBody, DialogFooter, DescriptionList, Tabs,
 } from '../components/ui'
 import CodeBlock from '../components/CodeBlock'
+import RegistrySearch from '../components/RegistrySearch'
 import ServerLimitsModal from '../components/ServerLimitsModal'
 import ServerVersion from '../components/ServerVersion'
 import { relativeTimeParts } from '../utils/format'
@@ -484,12 +485,14 @@ export default function MarketplacePage() {
   const [isLoading, setIsLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [searchTerm, setSearchTerm] = useState('')
+  const [tab, setTab] = useState('catalog')
 
   const [installTarget, setInstallTarget] = useState(null)
   const [infoTarget, setInfoTarget] = useState(null)
   const [byoOpen, setByoOpen] = useState(false)
   const [byoDeployTarget, setByoDeployTarget] = useState(null)  // ask for env values on redeploy
   const [limitsTarget, setLimitsTarget] = useState(null)        // edit a container's limits
+  const [registryDeploying, setRegistryDeploying] = useState(false)
   const [runtime, setRuntime] = useState(null)                  // 'docker' | 'process'
   const [logsTarget, setLogsTarget] = useState(null)            // view container logs
   const [actionLoading, setActionLoading] = useState(null) // process.id currently being acted on
@@ -547,7 +550,7 @@ export default function MarketplacePage() {
   const hasTransitional = processes.some(
     (p) => p.actual_state === 'starting' || p.actual_state === 'stopping'
   )
-  const progressActive = actionLoading !== null || hasTransitional || !!installTarget || !!byoDeployTarget || !!limitsTarget
+  const progressActive = actionLoading !== null || hasTransitional || !!installTarget || !!byoDeployTarget || !!limitsTarget || registryDeploying
   const pollProgress = useCallback(async () => {
     try {
       const res = await managedApi.progress()
@@ -849,6 +852,25 @@ export default function MarketplacePage() {
         <Alert tone="warning" title={t('marketplace.limits.processTitle')}>{t('marketplace.limits.processText')}</Alert>
       )}
 
+      <Tabs
+        value={tab}
+        onChange={setTab}
+        items={[
+          { key: 'catalog', label: t('marketplace.registry.tabCatalog') },
+          { key: 'registry', label: t('marketplace.registry.tabRegistry') },
+        ]}
+      />
+
+      {tab === 'registry' && (
+        <RegistrySearch
+          definitions={byoDefs}
+          stageText={activeStartStage}
+          onDeploying={setRegistryDeploying}
+          onDeployed={(result) => { setTab('catalog'); return handleByoCreated(result) }}
+        />
+      )}
+
+      {tab === 'catalog' && (<>
       {/* Search */}
       <SearchInput
         icon={Search}
@@ -899,6 +921,7 @@ export default function MarketplacePage() {
           ))}
         </div>
       )}
+      </>)}
 
       {installTarget && (
         <InstallModal stageText={activeStartStage}
