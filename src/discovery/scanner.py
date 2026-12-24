@@ -243,14 +243,20 @@ def _is_bearer_challenge(www_authenticate: Optional[str]) -> bool:
 
 
 def _resolve_validated_ip(host: str) -> str:
-    """SSRF protection: resolve the host, validate every IP, and return a single IP that is safe to connect to.
+    """The first of `_resolve_validated_ips`."""
+    return _resolve_validated_ips(host)[0]
+
+
+def _resolve_validated_ips(host: str) -> list[str]:
+    """SSRF protection: resolve the host, validate every IP, and return the IPs, all safe to connect to, in the
+    resolver's order and without repeats.
 
     Rejects link-local (including the cloud metadata address 169.254.169.254), multicast, reserved and
     unspecified (0.0.0.0) addresses plus the metadata addresses in _BLOCKED_METADATA_ADDRESSES; allows
     loopback / private addresses (scanning local managed services and intranet MCP services is a legitimate
     use case).
 
-    Key point: the *validated* IP is returned so the caller can pin the connection to it, avoiding DNS
+    Key point: the *validated* IPs are returned so the caller can pin the connection to one, avoiding DNS
     rebinding between "resolve at validation time" and "resolve again at connect time" (first answer is a
     benign IP that passes the check, second answer is the metadata IP). If the host is already an IP
     literal it is validated and returned directly. Resolution failure raises ScannerResolveError (fail
@@ -263,7 +269,7 @@ def _resolve_validated_ip(host: str) -> str:
         infos = _sock.getaddrinfo(host, None)
     except (_sock.gaierror, UnicodeError) as e:
         raise ScannerResolveError(f"Host {host} could not be resolved ({e}); refusing to connect")
-    validated = None
+    validated: list[str] = []
     for info in infos:
         addr = info[4][0].split('%')[0]  # Strip the IPv6 scope id
         try:
@@ -275,8 +281,7 @@ def _resolve_validated_ip(host: str) -> str:
         # wrongly rejected by the block below -- which happens whenever localhost resolves to both IPv4 and
         # IPv6 (common in containers/CI).
         if ip.is_loopback:
-            if validated is None:
-                validated = addr
+            validated.append(addr)
             continue
         if (ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified
                 or str(ip) in _BLOCKED_METADATA_ADDRESSES):
@@ -284,11 +289,10 @@ def _resolve_validated_ip(host: str) -> str:
                 f"Refusing to connect to disallowed address {addr} "
                 f"(link-local / cloud-metadata / reserved addresses are blocked)"
             )
-        if validated is None:
-            validated = addr
-    if validated is None:
+        validated.append(addr)
+    if not validated:
         raise ScannerResolveError(f"Host {host} did not resolve to a usable address; refusing to connect")
-    return validated
+    return list(dict.fromkeys(validated))
 
 
 class MCPScanner:

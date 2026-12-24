@@ -10,6 +10,7 @@ from db.crud import normalize_audience, normalize_service_host  # pure utility f
 
 from src.adapters.access_adapter import ToolAccessAdapter, UserGroupAdapter
 from src.adapters.alert_adapter import AlertAdapter
+from src.adapters.alert_channel_adapter import AlertChannelAdapter
 from src.adapters.quota_adapter import ToolQuotaAdapter
 from src.adapters.admin_adapter import AdminSessionAdapter, AdminUserAdapter
 from src.adapters.encryption_adapter import EncryptedColumnAdapter
@@ -37,6 +38,7 @@ from src.adapters.service_adapter import (
 
 __all__ = [
     "AlertAdapter",
+    "AlertChannelAdapter",
     "EncryptedColumnAdapter",
     "ServiceAdapter",
     "MCPToolAdapter",

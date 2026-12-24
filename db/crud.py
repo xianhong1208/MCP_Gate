@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 
 from db.models import (
     TOOL_BASELINE_ACTOR, TOOL_SOURCE_SCAN, TOOL_STATE_APPROVED, TOOL_STATE_PENDING, AdminSession, AdminUser, Alert,
-    AlertRule, AuditLog,
+    AlertChannel, AlertDelivery, AlertRule, AuditLog,
     ManagedMcpProcess, MCPTool, MCPToolVersion, OAuthAuthorizationCode, OAuthAuthorizationRequest, OAuthClient,
     OAuthConsent, OAuthScope, OAuthSigningKey, OAuthToken, Service, ServiceScope, TokenUsage, ToolAccessRule, ToolQuota,
     ToolCall, ToolScope, UserGroup, UserGroupMember, UserMcpDefinition, local_now, utc_now,
@@ -1129,6 +1129,8 @@ class EncryptedColumnCRUD:
 
     COLUMNS = {
         "oauth_signing_keys.private_pem_enc": (OAuthSigningKey, "kid", "private_pem_enc"),
+        "alert_channels.url_encrypted": (AlertChannel, "id", "url_encrypted"),
+        "alert_channels.secret_encrypted": (AlertChannel, "id", "secret_encrypted"),
         "services.auth_token_encrypted": (Service, "id", "auth_token_encrypted"),
         "managed_mcp_processes.env_vars_encrypted": (ManagedMcpProcess, "id", "env_vars_encrypted"),
     }
@@ -1855,9 +1857,11 @@ class AlertCRUD:
         return row
 
     @staticmethod
-    def apply(db: Session, rule: str, found: dict, *, now: datetime, close_before: datetime) -> tuple:
+    def apply(db: Session, rule: str, found: dict, *, now: datetime, close_before: datetime,
+              notify: tuple = ("opened", "closed")) -> tuple:
         """Make the rule's open alerts match ``found`` ({key: details}), in one transaction. One that is not found stays
-        open until it was last seen at ``close_before`` or earlier. Returns (opened, closed)."""
+        open until it was last seen at ``close_before`` or earlier. The channels that are on get a delivery for each
+        change named in ``notify``. Returns (opened, closed)."""
         opened, closed, open_keys = [], [], set()
         for alert in db.query(Alert).filter(Alert.rule == rule, Alert.closed_at.is_(None)):
             open_keys.add(alert.key)
@@ -1872,6 +1876,13 @@ class AlertCRUD:
                 opened.append(Alert(rule=rule, key=key, details=json.dumps(details, ensure_ascii=False), opened_at=now,
                                     last_seen_at=now))
         db.add_all(opened)
+        db.flush()
+        changes = [(event, a) for event, alerts in (("opened", opened), ("closed", closed)) if event in notify
+                   for a in alerts]
+        if changes:
+            channels = [i for i, in db.query(AlertChannel.id).filter(AlertChannel.enabled.is_(True))]
+            db.add_all(AlertDelivery(channel_id=channel_id, alert_id=alert.id, event=event, created_at=now)
+                       for channel_id in channels for event, alert in changes)
         db.commit()
         return opened, closed
 
@@ -1888,6 +1899,78 @@ class AlertCRUD:
         deleted = db.query(Alert).filter(Alert.closed_at < cutoff).delete(synchronize_session=False)
         db.commit()
         return deleted
+
+
+class AlertChannelCRUD:
+    """Where alerts are sent, and what is waiting to be sent (#45)."""
+
+    MAX_WAITING = 100  # per channel and round
+
+    @staticmethod
+    def list_all(db: Session) -> List[AlertChannel]:
+        return db.query(AlertChannel).order_by(AlertChannel.created_at, AlertChannel.id).all()
+
+    @staticmethod
+    def get(db: Session, channel_id: uuid.UUID) -> Optional[AlertChannel]:
+        return db.query(AlertChannel).filter(AlertChannel.id == channel_id).first()
+
+    @staticmethod
+    def create(db: Session, **fields) -> AlertChannel:
+        channel = AlertChannel(**fields)
+        db.add(channel)
+        db.commit()
+        return channel
+
+    @staticmethod
+    def update(db: Session, channel: AlertChannel, fields: dict) -> AlertChannel:
+        """Switching a channel off also drops what waits for it."""
+        for name, value in fields.items():
+            setattr(channel, name, value)
+        if not channel.enabled:
+            db.query(AlertDelivery).filter(AlertDelivery.channel_id == channel.id).delete(synchronize_session=False)
+        db.commit()
+        return channel
+
+    @staticmethod
+    def delete(db: Session, channel: AlertChannel) -> None:
+        db.delete(channel)
+        db.commit()
+
+    @staticmethod
+    def due(db: Session, now: datetime) -> list:
+        """(channel, its oldest deliveries) for each channel that is on, not backing off and has some."""
+        result = []
+        for channel in db.query(AlertChannel).filter(
+                AlertChannel.enabled.is_(True), or_(AlertChannel.retry_at.is_(None), AlertChannel.retry_at <= now)):
+            waiting = db.query(AlertDelivery).options(joinedload(AlertDelivery.alert)).filter(
+                AlertDelivery.channel_id == channel.id).order_by(
+                AlertDelivery.created_at, AlertDelivery.id).limit(AlertChannelCRUD.MAX_WAITING).all()
+            if waiting:
+                result.append((channel, waiting))
+        return result
+
+    @staticmethod
+    def record(db: Session, channel: AlertChannel, *, delivered: list, error: Optional[str], now: datetime,
+               retry_at: Optional[datetime]) -> None:
+        """The result of sending. Nothing is stored when the channel was deleted or got another URL meanwhile, except
+        that what was delivered is not sent again."""
+        if delivered:
+            db.query(AlertDelivery).filter(AlertDelivery.id.in_([uuid.UUID(i) for i in delivered])).delete(
+                synchronize_session=False)
+        values = ({"failures": AlertChannel.failures + 1, "retry_at": retry_at, "last_error": error, "last_error_at": now}
+                  if error else {"failures": 0, "retry_at": None, "last_error": None, "last_error_at": None})
+        if delivered or not error:
+            values["last_sent_at"] = now
+        db.query(AlertChannel).filter(
+            AlertChannel.id == channel.id, AlertChannel.url_encrypted == channel.url_encrypted).update(
+            values, synchronize_session=False)
+        db.commit()
+
+    @staticmethod
+    def drop_deliveries_before(db: Session, cutoff: datetime) -> int:
+        dropped = db.query(AlertDelivery).filter(AlertDelivery.created_at < cutoff).delete(synchronize_session=False)
+        db.commit()
+        return dropped
 
 
 class AuditLogCRUD:

@@ -1,17 +1,20 @@
-"""Alerts (#45): the open and past ones, and the settings of the built-in rules. Console session, changes audited."""
+"""Alerts (#45): the open and past ones, the settings of the built-in rules, and the channels alerts are sent to.
+Console session, changes audited."""
 
 from __future__ import annotations
 
-from typing import Dict, Literal
+import uuid
+from typing import Annotated, Dict, Literal, Optional
 
 from fastapi import APIRouter, Depends, Query, Request
-from pydantic import BaseModel, Field, StrictBool, StrictInt
+from pydantic import BaseModel, Field, StrictBool, StrictInt, StringConstraints
 from sqlalchemy.orm import Session
 
 from db import get_db
 from db.models import AdminUser
-from src.adapters import AlertAdapter
+from src.adapters import AlertAdapter, AlertChannelAdapter
 from src.adapters.exceptions import AdapterError
+from src.alerts.deliver import send_test
 from src.alerts.evaluate import rule_settings
 from src.alerts.rules import RULES
 from src.api.access_routes import _adapter_exc, _audit
@@ -62,3 +65,83 @@ def set_rule(rule: str, body: RuleRequest, request: Request, db: Session = Depen
     _audit(db, request, user, AuditAction.ALERT_RULE_UPDATE, ResourceType.SYSTEM, rule,
            {"before": {"enabled": before[0], **before[1]}, "after": {"enabled": after[0], **after[1]}})
     return _rule_info(rule, *after)
+
+
+# ---- channels ---------------------------------------------------------------------------------------------------
+
+Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
+
+
+class ChannelRequest(BaseModel):
+    name: Name
+    type: Literal["discord", "slack", "teams", "webhook"]
+    url: str
+    enabled: StrictBool = True
+
+
+class ChannelUpdateRequest(BaseModel):
+    name: Name
+    url: Optional[str] = None
+    enabled: StrictBool
+
+
+def _channel(db, channel_id):
+    try:
+        return AlertChannelAdapter.get_existing(db, channel_id)
+    except AdapterError as e:
+        raise _adapter_exc(e)
+
+
+def _channel_audit(channel) -> dict:
+    return {"name": channel.name, "type": channel.type, "url": channel.url_hint, "enabled": channel.enabled}
+
+
+@router.get("/api/alerts/channels")
+def list_channels(db: Session = Depends(get_db), _: AdminUser = Depends(get_current_user)):
+    """`url` is the host and the last 4 characters; the whole URL is never shown again."""
+    return {"channels": [c.to_dict() for c in AlertChannelAdapter.list_all(db)]}
+
+
+@router.post("/api/alerts/channels", status_code=201)
+def add_channel(body: ChannelRequest, request: Request, db: Session = Depends(get_db),
+                user: AdminUser = Depends(get_current_user)):
+    """Alerts that open from now on are sent there. For a webhook the answer has `secret`, which signs the messages and
+    is shown only this once."""
+    try:
+        channel, secret = AlertChannelAdapter.add(db, name=body.name, channel_type=body.type, url=body.url,
+                                                  enabled=body.enabled, actor=user.audit_name)
+    except AdapterError as e:
+        raise _adapter_exc(e)
+    _audit(db, request, user, AuditAction.ALERT_CHANNEL_CREATE, ResourceType.SYSTEM, str(channel.id),
+           _channel_audit(channel))
+    return {**channel.to_dict(), **({"secret": secret} if secret else {})}
+
+
+@router.put("/api/alerts/channels/{channel_id}")
+def change_channel(channel_id: uuid.UUID, body: ChannelUpdateRequest, request: Request, db: Session = Depends(get_db),
+                   user: AdminUser = Depends(get_current_user)):
+    """Leave out `url` to keep it. Switching a channel off drops what waits for it."""
+    before = _channel_audit(_channel(db, channel_id))
+    try:
+        channel = AlertChannelAdapter.change(db, channel_id, name=body.name, enabled=body.enabled, url=body.url)
+    except AdapterError as e:
+        raise _adapter_exc(e)
+    _audit(db, request, user, AuditAction.ALERT_CHANNEL_UPDATE, ResourceType.SYSTEM, str(channel.id),
+           {"before": before, "after": _channel_audit(channel), "url_changed": body.url is not None})
+    return channel.to_dict()
+
+
+@router.delete("/api/alerts/channels/{channel_id}")
+def delete_channel(channel_id: uuid.UUID, request: Request, db: Session = Depends(get_db),
+                   user: AdminUser = Depends(get_current_user)):
+    channel = _channel(db, channel_id)
+    details = _channel_audit(channel)
+    AlertChannelAdapter.delete(db, channel)
+    _audit(db, request, user, AuditAction.ALERT_CHANNEL_DELETE, ResourceType.SYSTEM, str(channel_id), details)
+    return {"success": True}
+
+
+@router.post("/api/alerts/channels/{channel_id}/test")
+def test_channel(channel_id: uuid.UUID, db: Session = Depends(get_db), _: AdminUser = Depends(get_current_user)):
+    """Send a test message now, also to a channel that is off. `error` is null when the channel took it."""
+    return {"error": send_test(db, _channel(db, channel_id))}
