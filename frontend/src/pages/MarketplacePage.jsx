@@ -286,7 +286,7 @@ function StatusBadge({ state }) {
 }
 
 function CatalogCard({ entry, process, canInstall, canControl, canDelete,
-                      onInstall, onInstallImage, onDeployCustom, onShowLogs, onStart, onStop,
+                      onInstall, onInstallImage, onDeployCustom, onDeleteCustom, onShowLogs, onStart, onStop,
                       onUninstall, onShowInfo, actionLoading, stageText }) {
   const { t } = useTranslation()
   const installed = !!process               // deployed (a process exists)
@@ -358,6 +358,16 @@ function CatalogCard({ entry, process, canInstall, canControl, canDelete,
           <Button variant="secondary" size="sm" icon={Play} onClick={() => onDeployCustom(entry)} disabled={!canInstall}>
             {t('marketplace.card.deploy')}
           </Button>
+        )}
+        {isCustom && !installed && !busy && (
+          <IconButton
+            variant="destructive"
+            icon={Trash2}
+            title={t('marketplace.card.deleteCustomTitle')}
+            onClick={() => onDeleteCustom(entry)}
+            disabled={!canDelete}
+            className="ml-auto"
+          />
         )}
 
         {/* Catalog has three states: no image -> [Install]; installed but not deployed -> [Deploy];
@@ -445,7 +455,7 @@ function CatalogCard({ entry, process, canInstall, canControl, canDelete,
 export default function MarketplacePage() {
   const { t } = useTranslation()
   const toast = useToast()
-  const { confirmDelete } = useConfirm()
+  const { confirm, confirmDelete } = useConfirm()
 
   const [catalog, setCatalog] = useState([])
   const [processes, setProcesses] = useState([])
@@ -640,7 +650,12 @@ export default function MarketplacePage() {
   }
 
   const handleUninstall = async (process) => {
-    const confirmed = await confirmDelete(t('marketplace.actions.uninstallConfirm', { name: process.name }))
+    const confirmed = await confirm({
+      title: t('marketplace.actions.uninstallConfirmTitle'),
+      message: t('marketplace.actions.uninstallConfirm', { name: process.name }),
+      confirmText: t('marketplace.card.uninstallTitle'),
+      type: 'delete',
+    })
     if (!confirmed) return
     setActionLoading(process.id)
     try {
@@ -649,6 +664,20 @@ export default function MarketplacePage() {
       await loadData()
     } catch (err) {
       toast.error(err.message || t('marketplace.actions.uninstallFailed'))
+    } finally {
+      setActionLoading(null)
+    }
+  }
+
+  const handleDeleteCustom = async (entry) => {
+    if (!await confirmDelete(t('marketplace.actions.deleteCustomTarget', { name: entry.name }))) return
+    setActionLoading(entry.id)
+    try {
+      await byoApi.remove(entry.definitionId)
+      toast.success(t('marketplace.actions.deletedCustomSuccess', { name: entry.name }))
+      await loadData()
+    } catch (err) {
+      toast.error(err.message || t('marketplace.actions.deleteCustomFailed'))
     } finally {
       setActionLoading(null)
     }
@@ -727,6 +756,7 @@ export default function MarketplacePage() {
               onInstall={setInstallTarget}
               onInstallImage={handleInstallImage}
               onDeployCustom={handleDeployCustom}
+              onDeleteCustom={handleDeleteCustom}
               onShowLogs={setLogsTarget}
               onStart={handleStart}
               onStop={handleStop}
